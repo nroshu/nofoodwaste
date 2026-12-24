@@ -1,0 +1,93 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { hashPassword, driverPassword, newToken } from './auth.js';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS admins (username TEXT PRIMARY KEY, pass_hash TEXT NOT NULL, is_default INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS donors (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL, pincode TEXT NOT NULL, map_link TEXT,
+  status TEXT NOT NULL DEFAULT 'Requested', contact_name TEXT, phone TEXT,
+  pass_hash TEXT, setup_code_hash TEXT, setup_code_expires INTEGER, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS hunger_spots (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL, pincode TEXT NOT NULL, map_link TEXT,
+  people INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'Requested', contact_name TEXT, phone TEXT, record_date TEXT);
+CREATE TABLE IF NOT EXISTS vehicles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, vehicle_number TEXT NOT NULL UNIQUE, driver TEXT NOT NULL, phone TEXT,
+  available INTEGER NOT NULL DEFAULT 1, last_pincode TEXT, pass_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS distances (a TEXT, b TEXT, km REAL NOT NULL, source TEXT, PRIMARY KEY (a, b));
+CREATE TABLE IF NOT EXISTS opportunities (
+  n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE,
+  donor_id TEXT NOT NULL, donor_name TEXT, donor_pincode TEXT, pickup_location TEXT, pickup_map TEXT,
+  hungerspot_id TEXT, second_spot_id TEXT, spot_name TEXT, spot_pincode TEXT, spot_people INTEGER,
+  status TEXT NOT NULL DEFAULT 'Requested' CHECK (status IN ('Requested','In-Progress','Delivered','Closed')),
+  vehicle_id INTEGER, driver_name TEXT, creator_id TEXT, creator_type TEXT,
+  estimated_count TEXT, actual_count TEXT, feeding_count INTEGER, food_collected INTEGER DEFAULT 0,
+  food_ready_by INTEGER, safe_until INTEGER, pickup_eta INTEGER, ack_due INTEGER, acked_at INTEGER,
+  pickedup_at INTEGER, delivered_at INTEGER, delivered_by TEXT, closed_at INTEGER,
+  checklist TEXT, notes TEXT DEFAULT '', blocked INTEGER DEFAULT 0,
+  proof_status TEXT, closure_reason TEXT, duplicate_of TEXT,
+  people_fed_estimated INTEGER, people_fed_confirmed INTEGER, created_at INTEGER, last_updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS photos (
+  id TEXT PRIMARY KEY, opportunity_id TEXT, stage TEXT, mime TEXT, data BLOB, uploaded_by TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, opportunity_id TEXT, subject TEXT, title TEXT, knows TEXT, unknown TEXT,
+  options TEXT, status TEXT DEFAULT 'open', decision TEXT, note TEXT, created_at INTEGER, decided_at INTEGER);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, user_id TEXT, sender TEXT, text TEXT,
+  opportunity_id TEXT, photos TEXT, actions TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS drafts (donor_id TEXT PRIMARY KEY, data TEXT, asked_at INTEGER, escalated INTEGER DEFAULT 0, duplicate_of TEXT);
+CREATE TABLE IF NOT EXISTS usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, persona TEXT, user_id TEXT, opportunity_id TEXT, pending INTEGER DEFAULT 0,
+  mode TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, role TEXT, user_id TEXT, expires_at INTEGER);
+CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT, action TEXT, detail TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+`;
+
+const seedFile = (name) => new URL(`../seed/${name}.json`, import.meta.url);
+/** seed/private.json (never committed) if it exists, otherwise the made-up sample. */
+export function loadSeed(name = existsSync(seedFile('private')) ? 'private' : 'sample') {
+  return JSON.parse(readFileSync(seedFile(name), 'utf8'));
+}
+
+// Approximate area centres, used only to give the pincode distance table starter values.
+// The admin can correct any distance on the Distances tab.
+const CENTRES = {
+  500008: [17.42, 78.37], 500034: [17.415, 78.44], 500033: [17.43, 78.41], 500032: [17.44, 78.35], 500081: [17.45, 78.39],
+  500084: [17.47, 78.36], 500072: [17.49, 78.4], 500016: [17.437, 78.448], 500003: [17.44, 78.5],
+};
+
+function roughKm([la1, lo1], [la2, lo2]) {
+  const kmLat = (la1 - la2) * 111;
+  const kmLon = (lo1 - lo2) * 111 * Math.cos((la1 * Math.PI) / 180);
+  return Math.max(1, Math.round(Math.hypot(kmLat, kmLon) * 1.4)); // 1.4: roads are longer than a straight line
+}
+
+export function openDb(file, { records = loadSeed(), adminPassword } = {}) {
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  db.exec(SCHEMA);
+  if (!db.prepare('SELECT 1 FROM admins').get()) seed(db, records, adminPassword);
+  return db;
+}
+
+function seed(db, records, adminPassword) {
+  if (!adminPassword) {
+    adminPassword = newToken(9);
+    console.log(`ADMIN_PASSWORD is not set. The starting admin password is: ${adminPassword}`);
+  }
+  const now = Date.now();
+  db.exec('BEGIN');
+  db.prepare('INSERT INTO admins VALUES (?,?,1)').run('admin', hashPassword(adminPassword));
+  const d = db.prepare('INSERT INTO donors (id,name,address,pincode,map_link,status,created_at) VALUES (?,?,?,?,?,?,?)');
+  for (const r of records.donors) d.run(...r, now);
+  const s = db.prepare('INSERT INTO hunger_spots VALUES (?,?,?,?,?,?,?,?,?,?)');
+  for (const r of records.hunger_spots) s.run(...r);
+  const v = db.prepare('INSERT INTO vehicles (vehicle_number,driver,pass_hash) VALUES (?,?,?)');
+  for (const [num, driver] of records.vehicles) v.run(num, driver, hashPassword(driverPassword(num)));
+  const k = db.prepare('INSERT INTO distances VALUES (?,?,?,?)');
+  const pins = Object.keys(CENTRES).sort();
+  for (const a of pins) for (const b of pins) if (a < b) k.run(a, b, roughKm(CENTRES[a], CENTRES[b]), 'Starter estimate');
+  db.prepare("INSERT INTO meta VALUES ('last_weekly', ?)").run(String(now));
+  db.exec('COMMIT');
+}

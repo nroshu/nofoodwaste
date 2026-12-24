@@ -1,0 +1,287 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { openDb, loadSeed } from '../src/db.js';
+import { createReader, readWithPatterns } from '../src/reader.js';
+import { createAgent } from '../src/agent.js';
+import { createApp } from '../src/app.js';
+import { band, matchSpot, mismatchPercent } from '../src/rules.js';
+
+const config = JSON.parse(readFileSync(new URL('../config.json', import.meta.url)));
+const PHOTO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const GOOD = { type: 'Cooked', time_cooked: '1 hour ago', held: 'Hot', covered: 'Yes', normal: 'Yes' };
+const NOON = new Date(2026, 11, 24, 12, 0).getTime();
+const H = 3600e3;
+const quiet = { warn() {}, error() {}, log() {} };
+
+async function world({ client = null } = {}) {
+  const clock = { t: NOON };
+  const db = openDb(':memory:', { records: loadSeed('sample'), adminPassword: 'test-admin-1' });
+  const agent = createAgent({ db, reader: createReader({ config, client, log: quiet }), rules: config.rules, now: () => clock.t, random: () => 0 });
+  const server = createApp({ agent, log: quiet });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const person = (role) => {
+    let cookie = '';
+    const call = async (action, data, headers = {}) => {
+      const res = await fetch(`${base}/api/${role}/${action}`, { method: data === undefined ? 'GET' : 'POST', headers: { cookie, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers }, body: data === undefined ? undefined : JSON.stringify(data) });
+      if (res.headers.get('set-cookie')) cookie = res.headers.get('set-cookie').split(';')[0];
+      return { code: res.status, ...(await res.json()) };
+    };
+    call.photo = async (id) => (await fetch(`${base}/photo/${id}`, { headers: { cookie } })).status;
+    return call;
+  };
+  const admin = person('admin');
+  assert.equal((await admin('login', { user: 'admin', password: 'test-admin-1' })).code, 200);
+  const donor = async (id) => {
+    const { code: setup } = { ...agent.donorSetupCode(id) };
+    const p = person('donor');
+    assert.equal((await p('set-password', { donor_id: id, code: setup, password: 'test-pass-1' })).code, 200);
+    assert.equal((await p('login', { user: id, password: 'test-pass-1' })).code, 200);
+    return p;
+  };
+  const driverOf = async (o) => {
+    const p = person('driver');
+    assert.equal((await p('login', { user: o.vehicle_number, password: o.vehicle_number.slice(-4) })).code, 200);
+    return p;
+  };
+  const opp = async (id) => (await admin('state')).opportunities.find((o) => o.id === id);
+  return { clock, db, agent, server, person, admin, donor, driverOf, opp, close: () => server.close() };
+}
+const food = (kg, extra = {}) => ({ items: [{ food_item: 'Biryani', quantity: kg, unit: 'KG' }], ready_by: NOON, safe_until: NOON + 6 * H, ...extra });
+
+test('decision table boundaries match the brief', () => {
+  assert.deepEqual([30 / 40, 30 / 20, 30 / 10, 30 / 60, 2, 0.6].map(band), ['fits', 'fits', 'far-too-much', 'far-too-short', 'too-much', 'short']);
+  const s = (id, people, km) => ({ id, name: id, people, km });
+  assert.equal(matchSpot(30, [s('a', 20, 0), s('b', 30, 5)], 10).spots[0], 'a');
+  assert.equal(matchSpot(30, [s('a', 15, 0), s('b', 30, 5)], 10).spots[0], 'b');
+  assert.equal(matchSpot(30, [s('a', 15, 0), s('b', 30, 50)], 10).spots[0], 'a');
+  assert.equal(matchSpot(30, [s('a', 10, 0), s('b', 30, 50)], 10).action, 'ask');
+  assert.equal(matchSpot(30, [s('a', 60, 0), s('b', 30, 5)], 10).action, 'ask');
+  assert.equal(matchSpot(30, [], 10).noFit, true);
+});
+
+test('mismatch is measured per item', () => {
+  const e = [{ food_item: 'Rice', quantity: 20, unit: 'KG' }];
+  assert.equal(mismatchPercent(e, [{ food_item: 'rice', quantity: 25, unit: 'KG' }]), 25);
+  assert.ok(mismatchPercent(e, [{ food_item: 'rice', quantity: 14, unit: 'KG' }]) > 25);
+  assert.equal(mismatchPercent(e, [...e, { food_item: 'Dal', quantity: 5, unit: 'KG' }]), 100);
+});
+
+test('text patterns read items and never guess am or pm', () => {
+  const r = (text, role = 'donor') => readWithPatterns({ role, text, now: NOON });
+  const a = r('We have 25 kg vegetable biryani, 200 pieces of chapati and 10 kg dal, ready by 2 pm, safe until 6:30 pm');
+  assert.deepEqual(a.items.map((i) => [i.food_item, i.quantity, i.unit]), [['vegetable biryani', 25, 'KG'], ['chapati', 200, 'Pieces'], ['dal', 10, 'KG']]);
+  assert.equal(new Date(a.ready_by).getHours(), 14);
+  assert.equal(new Date(a.safe_until).getMinutes(), 30);
+  assert.equal(r('Rice 25 kg, ready by 2').ready_by, null);
+  assert.deepEqual(r('Rice 25 kg').items, [{ food_item: 'Rice', quantity: 25, unit: 'KG' }]);
+  assert.equal(r('What is the cricket score?').intent, 'other');
+  assert.equal(r('close opp 1', 'admin').opportunity_id, 'OPP0001');
+});
+
+test('whole flow by chat: request, pickup, delivery, closure and cost report', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('chat', { text: '30 kg biryani, ready by 1 pm' });
+  let s = await d('state');
+  assert.match(s.messages.at(-1).text, /still need: until when it is safe/);
+  await d('chat', { text: 'safe until 6 pm' });
+  let o = await w.opp('OPP0001');
+  assert.equal(o.status, 'Requested');
+  assert.equal(o.spot_name, 'Jubilee Hills Community Point');
+  assert.ok(o.vehicle_number);
+  const v = await w.driverOf(o);
+  await v('chat', { text: 'ok, on my way' });
+  assert.ok((await w.opp('OPP0001')).acked_at);
+  assert.equal((await v('deliver', { id: 'OPP0001', photos: [PHOTO] })).code, 400);
+  assert.match((await v('pickup', { id: 'OPP0001', items: o.estimated, checklist: GOOD, photos: [] })).error, /photo/);
+  assert.equal((await v('pickup', { id: 'OPP0001', items: [{ ...o.estimated[0], quantity: 28 }], checklist: GOOD, photos: [PHOTO] })).held, false);
+  assert.equal((await w.opp('OPP0001')).status, 'In-Progress');
+  assert.equal((await v('deliver', { id: 'OPP0001', photos: [PHOTO] })).code, 200);
+  o = await w.opp('OPP0001');
+  assert.equal(o.status, 'Delivered');
+  let a = await w.admin('state');
+  assert.equal(a.vehicles.find((x) => x.vehicle_number === o.vehicle_number).busy, false);
+  await w.admin('chat', { text: 'close OPP0001' });
+  assert.equal((await w.opp('OPP0001')).status, 'Delivered', 'chat only prepares a closure');
+  assert.equal((await w.admin('close', { id: 'OPP0001', people_fed: 25 })).code, 200);
+  a = await w.admin('state');
+  o = a.opportunities[0];
+  assert.equal(o.proof_status, 'Complete');
+  assert.deepEqual([a.totals.confirmed_kg, a.totals.confirmed_people], [28, 25]);
+  const report = a.messages.at(-1).text;
+  assert.match(report, /Conversation cost for OPP0001\nTotal: .*\nDonor: .*\nNGO admin: .*\nDriver: .*\nEstimated/);
+  const c = o.cost;
+  assert.ok(c.donor.tokens > 0 && c.admin.tokens > 0 && c.driver.tokens > 0);
+  assert.equal(c.total.tokens, c.donor.tokens + c.admin.tokens + c.driver.tokens);
+  assert.equal(c.charged, 0);
+  w.close();
+});
+
+test('each person sees only what they should', async () => {
+  const w = await world();
+  const d3 = await w.donor('DN3'), d5 = await w.donor('DN5');
+  await d3('request', food(30));
+  const o = await w.opp('OPP0001');
+  const v = await w.driverOf(o);
+  await v('pickup', { id: o.id, items: o.estimated, checklist: GOOD, photos: [PHOTO] });
+  const photo = (await w.opp(o.id)).photos[0].id;
+
+  const other = await d5('state');
+  assert.deepEqual(other.opportunities, []);
+  assert.ok(!JSON.stringify(other).includes('Apollo'));
+  await d5('chat', { text: 'status OPP0001' });
+  assert.match((await d5('state')).messages.at(-1).text, /can't find/);
+  assert.equal(await d5.photo(photo), 404);
+  assert.equal(await d3.photo(photo), 200);
+  assert.equal(await w.person('donor').photo(photo), 404);
+
+  const otherDriver = await w.driverOf({ vehicle_number: (await w.admin('state')).vehicles.find((x) => x.vehicle_number !== o.vehicle_number).vehicle_number });
+  assert.equal((await otherDriver('deliver', { id: o.id, photos: [PHOTO] })).code, 403);
+  assert.equal(await otherDriver.photo(photo), 404);
+
+  for (const role of ['admin', 'donor', 'driver']) assert.equal((await w.person(role)('state')).code, 401);
+  assert.equal((await w.person('admin')('close', { id: o.id })).code, 401);
+  assert.equal((await d3('close', { id: o.id })).code, 404);
+  assert.equal((await w.admin('weekly', {}, { origin: 'http://evil.example' })).code, 403);
+
+  const all = JSON.stringify(await w.admin('state'));
+  assert.ok(!/pass_hash|setup_code/.test(all));
+  const stored = JSON.stringify([w.db.prepare('SELECT * FROM admins').all(), w.db.prepare('SELECT * FROM donors').all(), w.db.prepare('SELECT * FROM vehicles').all()]);
+  assert.ok(!stored.includes('test-admin-1') && !stored.includes('test-pass-1'));
+  w.close();
+});
+
+test('registration: no sign-in before approval, and wrong passwords pause the account', async () => {
+  const w = await world();
+  const p = w.person('donor');
+  const reg = { name: 'Test Cafe', address: 'Madhapur', pincode: '500081', phone: '9000000000', password: 'cafe-pass-1' };
+  assert.match((await p('register', { ...reg, map_link: 'javascript:alert(1)' })).error, /map link/);
+  const { id } = await p('register', reg);
+  assert.equal(id, 'DN6');
+  assert.equal((await p('login', { user: id, password: 'cafe-pass-1' })).code, 403);
+  await w.admin('donor-status', { id, status: 'Approved' });
+  assert.equal((await p('login', { user: id, password: 'cafe-pass-1' })).code, 200);
+  await w.admin('donor-status', { id, status: 'Requested' });
+  assert.equal((await p('state')).code, 401);
+  for (let i = 0; i < 5; i++) assert.equal((await p('login', { user: 'DN1', password: 'x' })).code, 401);
+  assert.equal((await p('login', { user: 'DN1', password: 'x' })).code, 429);
+  w.close();
+});
+
+test('driver sign-in follows the vehicle number the admin sets', async () => {
+  const w = await world();
+  assert.equal((await w.admin('vehicle-save', { id: 1, vehicle_number: 'TS00ZZ5555', driver: 'Sample Driver 1', available: true })).code, 200);
+  const p = w.person('driver');
+  assert.equal((await p('login', { user: 'TS00ZZ1001', password: '1001' })).code, 401);
+  assert.equal((await p('login', { user: 'ts00 zz 5555', password: '5555' })).code, 200);
+  w.close();
+});
+
+test('hunger spot: ratio of 3 or more waits for the admin, who can split it', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(100));
+  let s = await w.admin('state');
+  const a = s.approvals[0];
+  assert.equal(a.kind, 'match');
+  assert.equal(s.opportunities[0].vehicle_number, null, 'nothing moves before approval');
+  const split = a.options.findIndex((x) => x.startsWith('Split'));
+  assert.ok(split >= 0);
+  assert.equal((await w.admin('decide', { id: a.id, option: split })).code, 200);
+  const o = await w.opp('OPP0001');
+  assert.match(o.spot_name, / and /);
+  assert.ok(o.vehicle_number);
+  assert.equal((await w.admin('decide', { id: a.id, option: 0 })).code, 400);
+  assert.match((await w.admin('spot-status', { id: 'HSP5', status: 'Approved' })).error, /In-Progress first/);
+  w.close();
+});
+
+test('mismatch and safety answers each hold the delivery', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(30));
+  const o = await w.opp('OPP0001');
+  const v = await w.driverOf(o);
+  assert.equal((await v('pickup', { id: o.id, items: [{ ...o.estimated[0], quantity: 15 }], checklist: { ...GOOD, normal: 'Unsure' }, photos: [PHOTO] })).held, true);
+  const holds = (await w.admin('state')).approvals.filter((x) => x.status === 'open');
+  assert.deepEqual(holds.map((x) => x.kind).sort(), ['mismatch', 'safety']);
+  assert.equal((await v('deliver', { id: o.id, photos: [PHOTO] })).code, 400);
+  await w.admin('decide', { id: holds[0].id, option: 0 });
+  assert.equal((await v('deliver', { id: o.id, photos: [PHOTO] })).code, 400);
+  await w.admin('decide', { id: holds[1].id, option: 0 });
+  assert.equal((await v('deliver', { id: o.id, photos: [PHOTO] })).code, 200);
+  w.close();
+});
+
+test('food past its safe until time is not delivered without a decision', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(30, { safe_until: NOON + 3 * H }));
+  const o = await w.opp('OPP0001');
+  const v = await w.driverOf(o);
+  await v('pickup', { id: o.id, items: o.estimated, checklist: GOOD, photos: [PHOTO] });
+  w.clock.t = NOON + 4 * H;
+  assert.equal((await v('deliver', { id: o.id, photos: [PHOTO] })).code, 400);
+  const late = (await w.admin('state')).approvals.find((x) => x.kind === 'late');
+  await w.admin('decide', { id: late.id, option: 0 });
+  assert.equal((await v('deliver', { id: o.id, photos: [PHOTO] })).code, 400);
+  assert.match((await w.admin('close', { id: o.id })).error, /Give a reason/);
+  assert.equal((await w.admin('close', { id: o.id, reason: 'Food expired' })).code, 200);
+  const s = await w.admin('state');
+  assert.equal(s.opportunities[0].proof_status, 'Closed-Without-Proof');
+  assert.deepEqual([s.totals.confirmed_kg, s.totals.without_proof], [0, 1]);
+  w.close();
+});
+
+test('duplicates, silent drivers and impossible times go to a person', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(30));
+  assert.equal((await d('request', food(20))).status, 'duplicate');
+  assert.equal((await d('duplicate', { yes: true })).status, 'created');
+  assert.equal((await w.opp('OPP0002')).duplicate_of, 'OPP0001');
+  w.clock.t += 16 * 60e3;
+  w.agent.tick(); w.agent.tick();
+  let open = (await w.admin('state')).approvals.filter((x) => x.kind === 'no-ack');
+  assert.equal(open.length, 2);
+  const d5 = await w.donor('DN5');
+  await d5('request', { ...food(60), ready_by: w.clock.t, safe_until: w.clock.t + 10 * 60e3 });
+  open = (await w.admin('state')).approvals.filter((x) => x.status === 'open' && x.kind === 'vehicle');
+  assert.equal(open.length, 1);
+  assert.equal((await d5('request', { ...food(5), safe_until: w.clock.t - 1 })).status, 'missing');
+  w.close();
+});
+
+test('missing details are asked for once, then sent to the admin', async () => {
+  const w = await world();
+  const d = await w.donor('DN2');
+  await d('chat', { text: '200 pieces chapati' });
+  assert.match((await d('state')).messages.at(-1).text, /how many people the chapati would serve/);
+  await d('chat', { text: 'ready by 2 pm' });
+  assert.match((await d('state')).messages.at(-1).text, /sent your request to the NGO admin/);
+  assert.equal((await w.admin('state')).approvals[0].kind, 'incomplete');
+  await d('chat', { text: 'serves 40 and safe until 8 pm' });
+  const s = await w.admin('state');
+  assert.equal(s.opportunities.length, 1);
+  assert.equal(s.approvals.find((x) => x.kind === 'incomplete').status, 'resolved');
+  await d('chat', { text: 'write me a poem' });
+  assert.match((await d('state')).messages.at(-1).text, /only help with food rescue/);
+  w.close();
+});
+
+test('with Claude connected, real token counts are used', async () => {
+  const sent = [];
+  const reply = { intent: 'request', items: [{ food_item: 'Rice', quantity: 30, unit: 'KG', servings: null }], servings: null, ready_by: '2026-12-24T13:00', safe_until: '2026-12-24T18:00', pickup_location: null, opportunity_id: null, target_id: null, reason: null };
+  const client = { beta: { messages: { create: async (r) => { sent.push(r); return { model: 'claude-opus-5-6', stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(reply) }], usage: { input_tokens: 1000, output_tokens: 200 } }; } } } };
+  const w = await world({ client });
+  const d = await w.donor('DN3');
+  await d('chat', { text: 'thirty kilos of rice, ready at one, good till six tonight' });
+  const o = await w.opp('OPP0001');
+  assert.equal(o.cost.donor.tokens, 1200);
+  assert.ok(Math.abs(o.cost.donor.cost - 0.008) < 1e-9);
+  assert.equal(o.cost.estimated, false);
+  assert.equal(sent[0].model, 'claude-opus-5-6');
+  w.close();
+});

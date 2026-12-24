@@ -1,0 +1,106 @@
+import { h, start, form, field, select, dialog, requestForm, tag, facts, fmt, usd, itemText, photoRow, safeLink } from './common.js';
+
+let tab = 'approvals';
+const waiting = (x) => ['Requested', 'Pending', 'In-Progress'].includes(x.status);
+const table = (heads, rows) => h('div', { class: 'scroll card' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map((x) => h('th', { class: x.startsWith('#') ? 'num' : '' }, x.replace('#', ''))))), h('tbody', {}, rows)));
+const tr = (...cells) => h('tr', {}, cells.map((c) => (c?.num !== undefined ? h('td', { class: 'num' }, c.num) : h('td', {}, c ?? ''))));
+const small = (label, onclick, cls = '') => h('button', { class: `small ${cls}`, onclick }, label);
+const place = (x) => h('span', {}, `${x.address}, ${x.pincode} `, safeLink(x.map_link, 'Map'));
+
+const placeFields = (x) => [field('Name', 'name', { required: true, value: x.name || '' }), field('Address', 'address', { required: true, value: x.address || '' }), field('Pincode', 'pincode', { required: true, pattern: '\\d{6}', value: x.pincode || '' }),
+  field('Google Maps link', 'map_link', { type: 'url', value: x.map_link || '' }), field('Contact person', 'contact_name', { value: x.contact_name || '' }), field('Phone', 'phone', { type: 'tel', value: x.phone || '' })];
+const edit = (title, fields, save) => { const d = dialog(title, form([h('div', { class: 'fields' }, fields)], 'Save', async (f) => { await save(f); d.close(); })); };
+
+const editDonor = (x, act) => edit(x.id ? `Edit ${x.id}` : 'Add a donor', placeFields(x), (f) => act('donor-save', { ...f, id: x.id }));
+const editSpot = (x, act) => edit(x.id ? `Edit ${x.id}` : 'Add a hunger spot', [...placeFields(x), field('People to be fed', 'people', { type: 'number', min: 1, step: 1, required: true, value: x.people || '' })], (f) => act('spot-save', { ...f, id: x.id }));
+const editVehicle = (x, act) => {
+  const free = h('input', { type: 'checkbox', checked: x.id ? Boolean(x.available) : true });
+  edit(x.id ? `Edit ${x.vehicle_number}` : 'Add a vehicle', [field('Complete vehicle number', 'vehicle_number', { required: true, value: x.vehicle_number || '' }), field('Driver name', 'driver', { required: true, value: x.driver || '' }), field('Phone', 'phone', { type: 'tel', value: x.phone || '' }),
+    field('Last known pincode', 'last_pincode', { pattern: '\\d{6}', value: x.last_pincode || '' }), h('label', { class: 'check' }, free, 'Available for pickups'), h('p', { class: 'soft' }, 'The driver signs in with the vehicle number and its last 4 digits. Changing the number changes the sign-in.')], (f) => act('vehicle-save', { ...f, id: x.id, available: free.checked }));
+};
+async function setupCode(x, act) {
+  const { code } = await act('donor-code', { id: x.id });
+  dialog(`Setup code for ${x.name}`, h('p', {}, 'Give this code to the donor. They use it once, within 24 hours, to choose their own password. It is not shown again.'), h('p', { class: 'ok' }, h('strong', {}, code)));
+}
+
+function review(o, { act }) {
+  const missing = o.proof_missing;
+  const open = o.status !== 'Closed';
+  const d = dialog(o.id, h('div', { class: 'row' }, tag(o.status), o.proof_status && tag(o.proof_status), o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting'), o.blocked && h('span', { class: 'tag Stopped' }, 'Do not deliver')),
+    facts([['Donor', `${o.donor_name} (${o.donor_id})`], ['Pickup', o.pickup_location], ['Hunger spot', o.spot_name ? `${o.spot_name}, ${o.spot_people} people` : 'Not decided'], ['Vehicle', o.driver_name ? `${o.vehicle_number}, ${o.driver_name}` : 'Not assigned'],
+      ['Estimated', itemText(o.estimated)], ['Actual', itemText(o.actual)], ['Ready by', fmt(o.ready_by)], ['Safe until', fmt(o.safe_until)], ['Picked up', fmt(o.pickedup_at)], ['Delivered', fmt(o.delivered_at)], ['Same as', o.duplicate_of], ['Closure reason', o.closure_reason], ['Notes', o.notes && h('span', { class: 'pre' }, o.notes)]]),
+    photoRow(o.photos),
+    open && h('section', { class: 'card' }, h('h3', {}, 'Close'), missing.length ? h('p', { class: 'note' }, `Proof is missing: ${missing.join(', ')}. A reason is needed, and this won't count in the confirmed totals.`) : h('p', {}, 'All proof is on record.'),
+      form([missing.length ? field('Reason', 'reason', { required: true }) : field('People fed, as reported by the hunger spot', 'people_fed', { type: 'number', min: 0, step: 1, required: true })], missing.length ? 'Close without proof' : 'Close',
+        async (f) => { await act('close', { id: o.id, reason: f.reason, people_fed: f.people_fed === undefined ? undefined : Number(f.people_fed) }); d.close(); })),
+    open && h('details', {}, h('summary', {}, 'Change status or delete'), h('div', { class: 'main' },
+      form([select('Status', 'status', ['Requested', 'In-Progress', 'Delivered'].filter((s) => s !== o.status)), field('Reason', 'reason', { required: true })], 'Change status', async (f) => { await act('override', { id: o.id, ...f }); d.close(); }, { cls: '' }),
+      o.status === 'Requested' && !o.waiting && form([], 'Choose hunger spot and vehicle again', async () => { await act('rematch', { id: o.id }); d.close(); }, { cls: '' }),
+      form([field('Reason for deleting', 'reason', { required: true })], `Delete ${o.id} permanently`, async (f) => { await act('delete', { id: o.id, ...f }); d.close(); }, { cls: 'danger' }))));
+}
+
+const views = {
+  approvals(s, t) {
+    const open = s.approvals.filter((a) => a.status === 'open');
+    const donors = s.donors.filter((x) => ['Requested', 'Pending'].includes(x.status));
+    const spots = s.spots.filter(waiting);
+    const approved = s.spots.filter((x) => x.status === 'Approved');
+    const cards = [
+      ...open.map((a) => {
+        const other = h('select', { 'aria-label': 'Another hunger spot' }, h('option', { value: '' }, 'Another hunger spot'), approved.map((x) => h('option', { value: x.id }, `${x.name}, ${x.people} people`)));
+        return h('section', { class: 'card' }, h('h3', {}, a.title[0].toUpperCase() + a.title.slice(1)), facts([['What the agent knows', a.knows], ['What it does not know', a.unknown]]),
+          h('div', { class: 'row' }, a.options.map((label, i) => h('button', { class: i ? '' : 'primary', onclick: () => t.tryAct('decide', { id: a.id, option: i }) }, label))),
+          ['match', 'mismatch'].includes(a.kind) && h('div', { class: 'row' }, h('div', { class: 'grow' }, other), h('button', { onclick: () => other.value && t.tryAct('decide', { id: a.id, spot_id: other.value }) }, 'Use this one')));
+      }),
+      ...donors.map((x) => h('section', { class: 'card' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Donor registration: ${x.name} (${x.id})`), tag(x.status)), facts([['Address', place(x)], ['Contact', [x.contact_name, x.phone].filter(Boolean).join(', ')]]),
+        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => t.tryAct('donor-status', { id: x.id, status: 'Approved' }) }, 'Approve'), h('button', { onclick: () => editDonor(x, t.act) }, 'Edit'), h('button', { class: 'danger', onclick: () => t.tryAct('donor-status', { id: x.id, status: 'Rejected' }) }, 'Reject')))),
+      ...spots.map((x) => { const next = x.status === 'In-Progress' ? 'Approved' : 'In-Progress'; return h('section', { class: 'card' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Hunger spot: ${x.name} (${x.id})`), tag(x.status)), facts([['Address', place(x)], ['People to be fed', String(x.people)], ['Contact', [x.contact_name, x.phone].filter(Boolean).join(', ')]]),
+        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => t.tryAct('spot-status', { id: x.id, status: next }) }, next === 'Approved' ? 'Approve' : 'Start checking'), h('button', { onclick: () => editSpot(x, t.act) }, 'Edit'), h('button', { class: 'danger', onclick: () => t.tryAct('spot-status', { id: x.id, status: 'Rejected' }) }, 'Reject'))); }),
+    ];
+    return cards.length ? cards : [h('section', { class: 'card' }, h('p', {}, 'Nothing is waiting for you.'))];
+  },
+  opportunities: (s, t) => [h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => { const d = dialog('Add a food request for a donor', requestForm(async (f) => {
+    const r = await t.act('request', f);
+    if (r.status === 'missing') throw new Error(`Still needed: ${r.missing.join('; ')}.`);
+    if (r.status === 'duplicate') throw new Error(`This looks the same as ${r.of}. The donor has been left a question to confirm whether it is a new batch.`);
+    d.close();
+  }, [select('Donor', 'donor_id', s.donors.filter((x) => x.status === 'Approved').map((x) => [x.id, `${x.name} (${x.id})`]))])); } }, 'Add a request')),
+  s.opportunities.length ? table(['ID', 'Status', 'Donor', 'Food', 'Hunger spot', 'Vehicle', 'Safe until', ''], s.opportunities.map((o) => tr(o.id, h('span', {}, tag(o.status), ' ', o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting')), o.donor_name, itemText(o.actual || o.estimated), o.spot_name || 'Not decided', o.driver_name ? `${o.vehicle_number}, ${o.driver_name}` : 'Not assigned', fmt(o.safe_until), small('Open', () => review(o, t))))) : h('section', { class: 'card' }, h('p', {}, 'No food requests yet.'))],
+  donors: (s, t) => [h('div', { class: 'row' }, h('p', { class: 'soft grow' }, 'Passwords are never shown. A setup code lets a donor choose their own.'), h('button', { onclick: () => editDonor({}, t.act) }, 'Add a donor')),
+    table(['ID', 'Name', 'Address', 'Contact', 'Status', 'Password', ''], s.donors.map((x) => tr(x.id, x.name, place(x), [x.contact_name, x.phone].filter(Boolean).join(', '), tag(x.status), x.has_password ? 'Set' : 'Not set', h('div', { class: 'row' }, small('Edit', () => editDonor(x, t.act)), small('Setup code', () => setupCode(x, t.act).catch((e) => alert(e.message))),
+      x.status === 'Approved' ? small('Suspend', () => t.tryAct('donor-status', { id: x.id, status: 'Requested' }), 'danger') : small('Approve', () => t.tryAct('donor-status', { id: x.id, status: 'Approved' }))))))],
+  spots: (s, t) => [h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => editSpot({}, t.act) }, 'Add a hunger spot')),
+    table(['ID', 'Name', 'Address', '#People', 'Contact', 'Status', ''], s.spots.map((x) => { const next = { Requested: 'In-Progress', Pending: 'In-Progress', Rejected: 'In-Progress', 'In-Progress': 'Approved', Approved: 'Requested' }[x.status]; return tr(x.id, x.name, place(x), { num: x.people }, [x.contact_name, x.phone].filter(Boolean).join(', '), tag(x.status), h('div', { class: 'row' }, small('Edit', () => editSpot(x, t.act)), small({ 'In-Progress': 'Start checking', Approved: 'Approve', Requested: 'Suspend' }[next], () => t.tryAct('spot-status', { id: x.id, status: next })))); }))],
+  vehicles: (s, t) => [h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => editVehicle({}, t.act) }, 'Add a vehicle')),
+    table(['Vehicle', 'Driver', 'Phone', 'Now', 'Last pincode', ''], s.vehicles.map((x) => tr(x.vehicle_number, x.driver, x.phone, x.busy ? 'On a job' : x.available ? 'Free' : 'Not available', x.last_pincode || 'Not known', small('Edit', () => editVehicle(x, t.act)))))],
+  distances: (s, t) => [h('section', { class: 'card' }, h('p', {}, 'The agent uses these to find the nearest hunger spot and to check that food arrives in time. Starter estimates are approximate: please correct them.'),
+    form([h('div', { class: 'fields' }, field('From pincode', 'a', { required: true, pattern: '\\d{6}' }), field('To pincode', 'b', { required: true, pattern: '\\d{6}' }), field('Distance in km', 'km', { type: 'number', min: 0.1, step: 'any', required: true }))], 'Save distance', async (f, el) => { document.activeElement.blur(); await t.act('distance-save', f); el.reset(); })),
+  table(['From', 'To', '#Km', 'Source'], s.distances.map((x) => tr(x.a, x.b, { num: x.km }, x.source)))],
+  costs(s) {
+    const cell = (c) => ({ num: `${c.tokens} · ${usd(c.cost)}` });
+    return [h('section', { class: 'card' }, h('p', {}, s.reader === 'claude' ? 'Tokens and costs come from each Claude reply. A message that Claude could not read is estimated from its length.' : 'Claude is not connected, so nothing is charged. These are estimates from message length at the configured prices.'), h('p', { class: 'soft' }, 'Only chat messages use tokens. Buttons and forms do not.')),
+      s.opportunities.length ? table(['ID', 'Status', '#Total', '#Donor', '#NGO admin', '#Driver', ''], s.opportunities.map((o) => tr(o.id, tag(o.status), cell(o.cost.total), cell(o.cost.donor), cell(o.cost.admin), cell(o.cost.driver), o.cost.estimated ? 'Estimate' : ''))) : null].filter(Boolean);
+  },
+  account: (s, t) => [h('section', { class: 'card' }, h('h3', {}, 'Change password'), form([h('div', { class: 'fields' }, field('Current password', 'current', { type: 'password', required: true, autocomplete: 'current-password' }), field('New password, at least 10 characters', 'password', { type: 'password', required: true, minLength: 10, autocomplete: 'new-password' }))], 'Change password', (f) => t.act('password', f)))],
+};
+const TABS = [['approvals', 'Approvals'], ['opportunities', 'Opportunities'], ['donors', 'Donors'], ['spots', 'Hunger spots'], ['vehicles', 'Vehicles and drivers'], ['distances', 'Distances'], ['costs', 'Costs'], ['account', 'Account']];
+
+start({
+  role: 'admin', title: 'NGO admin', userLabel: 'Username', who: () => 'Signed in as admin',
+  view(main, s, t) {
+    const count = s.approvals.filter((a) => a.status === 'open').length + s.donors.filter((x) => ['Requested', 'Pending'].includes(x.status)).length + s.spots.filter(waiting).length;
+    const x = s.totals;
+    const stat = (label, big, sub) => h('div', {}, h('span', { class: 'soft' }, label), h('strong', {}, big), h('span', { class: 'soft' }, sub));
+    main.replaceChildren(...(s.default_password ? [h('p', { class: 'note' }, 'You are using the starting password. Change it on the Account tab before anyone else can reach this page.')] : []),
+      h('div', { class: 'stats' }, stat('Food rescued', `${x.confirmed_kg} kg`, `${x.estimated_kg} kg estimated`), stat('People fed', String(x.confirmed_people), `${x.estimated_people} estimated`), stat('Closed without proof', String(x.without_proof), 'Not in the confirmed totals'), stat('Escalated to you', String(x.escalated), 'All time')),
+      h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([id, label]) => h('button', { role: 'tab', 'aria-selected': String(id === tab), onclick: () => { tab = id; t.redraw(); } }, id === 'approvals' && count ? `${label} (${count})` : label))),
+      ...views[tab](s, t));
+  },
+  onAction(a, s, t) {
+    if (a.type === 'approval') { tab = 'approvals'; t.redraw(); }
+    if (a.type === 'tab') { tab = a.tab; t.redraw(); }
+    if (a.type === 'opportunity') { const o = s.opportunities.find((x) => x.id === a.id); if (o) review(o, t); }
+    if (a.type === 'donor-status') t.tryAct('donor-status', { id: a.id, status: a.status });
+    if (a.type === 'spot-status') t.tryAct('spot-status', { id: a.id, status: a.status });
+  },
+});

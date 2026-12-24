@@ -1,0 +1,44 @@
+import { h, start, form, field, select, dialog, itemRows, photoPicker, tag, facts, fmt, itemText, photoRow, safeLink } from './common.js';
+
+const YES_NO = [['', 'Choose'], 'Yes', 'No', 'Unsure'];
+
+function pickup(o, act, said = []) {
+  const items = itemRows(o.estimated.map((e) => { const s = said.find((x) => x.food_item.toLowerCase() === e.food_item.toLowerCase()); return { ...e, ...(s || {}), servings: s && s.quantity !== e.quantity ? undefined : e.servings }; }));
+  const photos = photoPicker('Photo of the food');
+  const d = dialog(`Confirm pickup ${o.id}`,
+    form([h('h3', {}, 'Actual quantities'), h('p', { class: 'soft' }, 'These are the donor\'s estimates. Correct anything that is different.'), items.el,
+      h('h3', {}, 'Food check'), h('div', { class: 'fields' }, select('Cooked or packaged?', 'type', [['', 'Choose'], 'Cooked', 'Packaged', 'Unsure']), field('Time cooked, or how long ago', 'time_cooked', { required: true, placeholder: '1 hour ago, or unsure' }),
+        select('Held hot or chilled?', 'held', [['', 'Choose'], 'Hot', 'Chilled', ['No', 'Neither'], 'Unsure']), select('Is the container covered?', 'covered', YES_NO), select('Does it look and smell normal?', 'normal', YES_NO)), photos.el],
+    'Confirm pickup', async (f) => { await act('pickup', { id: o.id, items: items.read(), checklist: f, photos: await photos.read() }); d.close(); }));
+}
+function deliver(o, act) {
+  const photos = photoPicker('Photo of the delivery');
+  const d = dialog(`Confirm delivery ${o.id}`, h('p', {}, `Delivered to ${o.spot_name}.`), form([photos.el], 'Mark as delivered', async () => { await act('deliver', { id: o.id, photos: await photos.read() }); d.close(); }));
+}
+
+const job = (o, { act, tryAct }) => h('section', { class: 'card' },
+  h('div', { class: 'row' }, h('h3', { class: 'grow' }, o.id), tag(o.status)),
+  o.blocked && h('p', { class: 'error' }, 'Do not deliver this food. Please contact the NGO admin.'),
+  !o.blocked && o.waiting && h('p', { class: 'note' }, 'Please hold. The NGO admin is deciding.'),
+  facts([['Food', itemText(o.actual || o.estimated)], ['Collect from', h('span', {}, `${o.donor_name}, ${o.pickup_location} `, safeLink(o.pickup_map, 'Map'))], ['Expected', o.status === 'Requested' && o.pickup_eta && fmt(o.pickup_eta)],
+    ...o.drops.map((s) => ['Deliver to', h('span', {}, `${s.name}, ${s.address} ${s.pincode}. ${s.contact_name || ''} `, s.phone && h('a', { href: `tel:${s.phone}` }, s.phone), ' ', safeLink(s.map_link, 'Map'))]), ['Deliver before', fmt(o.safe_until)], ['Delivered', o.delivered_at && fmt(o.delivered_at)]]),
+  photoRow(o.photos),
+  h('div', { class: 'row' }, o.status === 'Requested' && !o.acked_at && h('button', { class: 'primary', onclick: () => tryAct('ack', { id: o.id }) }, 'Accept this pickup'),
+    o.status === 'Requested' && h('button', { class: o.acked_at ? 'primary' : '', disabled: o.waiting || o.blocked, onclick: () => pickup(o, act) }, 'Confirm pickup'),
+    o.status === 'In-Progress' && h('button', { class: 'primary', disabled: o.waiting || o.blocked, onclick: () => deliver(o, act) }, 'Confirm delivery')));
+
+start({
+  role: 'driver', title: 'Driver', userLabel: 'Vehicle number', userProps: { placeholder: 'TS00ZZ1001', autocapitalize: 'characters' },
+  who: (s) => `${s.me.driver} (${s.me.vehicle_number})`,
+  view(main, s, tools) {
+    const now = s.jobs.filter((o) => ['Requested', 'In-Progress'].includes(o.status));
+    const past = s.jobs.filter((o) => !now.includes(o));
+    main.replaceChildren(h('h2', {}, 'Current job'), ...(now.length ? now.map((o) => job(o, tools)) : [h('section', { class: 'card' }, h('p', {}, 'No pickup is assigned to you right now.'))]),
+      ...(past.length ? [h('h2', {}, 'Past jobs'), ...past.map((o) => job(o, tools))] : []));
+  },
+  onAction(a, s, { act }) {
+    const o = s.jobs.find((x) => x.id === a.id);
+    if (a.type === 'pickup' && o?.status === 'Requested') pickup(o, act, a.items);
+    if (a.type === 'deliver' && o?.status === 'In-Progress') deliver(o, act);
+  },
+});

@@ -1,0 +1,128 @@
+{
+  "donors": [
+    [
+      "DN1",
+      "Oakridge International School",
+      "Khajaguda, Hyderabad",
+      "500008",
+      "https://maps.google.com/?q=Oakridge+International+School+Hyderabad",
+      "Approved"
+    ],
+    [
+      "DN2",
+      "Taj Deccan",
+      "Banjara Hills, Hyderabad",
+      "500034",
+      "https://maps.google.com/?q=Taj+Deccan+Hyderabad",
+      "Approved"
+    ],
+    [
+      "DN3",
+      "Apollo Hospitals",
+      "Jubilee Hills, Hyderabad",
+      "500033",
+      "https://maps.google.com/?q=Apollo+Hospitals+Jubilee+Hills",
+      "Approved"
+    ],
+    [
+      "DN4",
+      "DLF Food Court",
+      "Gachibowli, Hyderabad",
+      "500032",
+      "https://maps.google.com/?q=DLF+Food+Court+Gachibowli",
+      "Pending"
+    ],
+    [
+      "DN5",
+      "Shilpakala Vedika",
+      "Madhapur, Hyderabad",
+      "500081",
+      "https://maps.google.com/?q=Shilpakala+Vedika+Hyderabad",
+      "Approved"
+    ]
+  ],
+  "hunger_spots": [
+    [
+      "HSP3",
+      "Jubilee Hills Community Point",
+      "Near Apollo Hospitals, Jubilee Hills, Hyderabad",
+      "500033",
+      "https://maps.google.com/?q=Jubilee+Hills+Hyderabad",
+      25,
+      "Approved",
+      "Sample Contact 1",
+      "0000000001",
+      "2026-12-12"
+    ],
+    [
+      "HSP4",
+      "Kondapur Labour Camp",
+      "Near Botanical Garden Road, Kondapur, Hyderabad",
+      "500084",
+      "https://maps.google.com/?q=Botanical+Garden+Road+Kondapur+Hyderabad",
+      60,
+      "Approved",
+      "Sample Contact 2",
+      "0000000002",
+      "2026-12-13"
+    ],
+    [
+      "HSP5",
+      "Kukatpally Shelter Point",
+      "Near KPHB Colony, Kukatpally, Hyderabad",
+      "500072",
+      "https://maps.google.com/?q=KPHB+Colony+Kukatpally+Hyderabad",
+      50,
+      "Pending",
+      "Sample Contact 3",
+      "0000000003",
+      "2026-12-14"
+    ],
+    [
+      "HSP6",
+      "Ameerpet Community Point",
+      "Near Ameerpet Metro Station, Ameerpet, Hyderabad",
+      "500016",
+      "https://maps.google.com/?q=Ameerpet+Metro+Station+Hyderabad",
+      35,
+      "Approved",
+      "Sample Contact 4",
+      "0000000004",
+      "2026-12-15"
+    ],
+    [
+      "HSP7",
+      "Secunderabad Railway Area",
+      "Near Secunderabad Railway Station, Secunderabad, Hyderabad",
+      "500003",
+      "https://maps.google.com/?q=Secunderabad+Railway+Station+Hyderabad",
+      80,
+      "Pending",
+      "Sample Contact 5",
+      "0000000005",
+      "2026-12-16"
+    ]
+  ],
+  "vehicles": [
+    [
+      "TS00ZZ1001",
+      "Sample Driver 1"
+    ],
+    [
+      "TS00ZZ1002",
+      "Sample Driver 2"
+    ],
+    [
+      "TS00ZZ1003",
+      "Sample Driver 3"
+    ],
+    [
+      "TS00ZZ1004",
+      "Sample Driver 4"
+    ],
+    [
+      "TS00ZZ1005",
+      "Sample Driver 5"
+    ]
+  ]
+}
