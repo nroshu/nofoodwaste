@@ -93,7 +93,7 @@ export function photoPicker(label) {
 }
 
 /** Signs in, then keeps the page up to date. */
-export function start({ role, title, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
+export function start({ role, title, userLabel, userProps = {}, passwordLabel = 'Password', signInExtra = () => [], who, view, onAction }) {
   const app = document.getElementById('app');
   let state = null, shell = null, timer = null;
 
@@ -101,7 +101,7 @@ export function start({ role, title, userLabel, userProps = {}, signInExtra = ()
     clearInterval(timer); shell = null; state = null;
     document.querySelectorAll('dialog').forEach((d) => d.close());
     app.replaceChildren(h('main', { class: 'gate' }, h('h1', {}, title), message && h('p', { class: 'ok' }, message),
-      h('section', { class: 'card' }, h('h2', {}, 'Sign in'), form([field(userLabel, 'user', { required: true, autocomplete: 'username', ...userProps }), field('Password', 'password', { type: 'password', required: true, autocomplete: 'current-password' })], 'Sign in', async (f) => { await api(role, 'login', f); await open(); })),
+      h('section', { class: 'card' }, h('h2', {}, 'Sign in'), form([field(userLabel, 'user', { required: true, autocomplete: 'username', ...userProps }), field(passwordLabel, 'password', { type: 'password', required: true, autocomplete: 'current-password' })], 'Sign in', async (f) => { await api(role, 'login', f); await open(); })),
       signInExtra(signIn), h('p', { class: 'soft' }, h('a', { href: '/' }, 'All pages'))));
   }
 
@@ -128,7 +128,7 @@ export function start({ role, title, userLabel, userProps = {}, signInExtra = ()
 
   function draw() {
     shell.name.textContent = who(state);
-    const { messages, ...rest } = state;
+    const { messages, v: _, ...rest } = state;
     const key = JSON.stringify(rest);
     // Leave the page alone while someone is typing in it.
     const typing = shell.main.contains(document.activeElement) && document.activeElement.matches('input,select,textarea');
@@ -146,7 +146,12 @@ export function start({ role, title, userLabel, userProps = {}, signInExtra = ()
     }
   }
   function redraw() { view(shell.main, state, { act, tryAct, redraw }); }
-  async function refresh() { state = await api(role, 'state'); if (!shell) build(); draw(); }
-  async function open() { await refresh(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh().catch((x) => { if (x.status === 401) fail(x); }); }, 4000); }
+  async function refresh() {
+    const next = await api(role, shell && state ? `state?v=${state.v}` : 'state');
+    if (!next.same) state = next;
+    if (!shell) build();
+    draw();
+  }
+  async function open() { await refresh(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh().catch((x) => { if (x.status === 401) fail(x); }); }, 10000); }
   open().catch((x) => signIn(x.status === 401 ? null : x.message));
 }

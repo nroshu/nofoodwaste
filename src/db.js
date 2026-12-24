@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
-import { hashPassword, driverPassword, newToken } from './auth.js';
+// The tables and the starting records. Works with any database that has prepare, exec and tx.
+import { hashPassword, newToken } from './auth.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS admins (username TEXT PRIMARY KEY, pass_hash TEXT NOT NULL, is_default INTEGER DEFAULT 0);
@@ -40,15 +39,17 @@ CREATE TABLE IF NOT EXISTS usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT, persona TEXT, user_id TEXT, opportunity_id TEXT, pending INTEGER DEFAULT 0,
   mode TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, role TEXT, user_id TEXT, expires_at INTEGER);
+CREATE TABLE IF NOT EXISTS tries (k TEXT PRIMARY KEY, n INTEGER, until INTEGER);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT, action TEXT, detail TEXT, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE INDEX IF NOT EXISTS usage_by_opp ON usage (opportunity_id);
+CREATE INDEX IF NOT EXISTS photos_by_opp ON photos (opportunity_id);
+CREATE INDEX IF NOT EXISTS approvals_by_opp ON approvals (opportunity_id);
+CREATE INDEX IF NOT EXISTS messages_by_user ON messages (role, user_id);
+CREATE INDEX IF NOT EXISTS opps_by_donor ON opportunities (donor_id);
+CREATE INDEX IF NOT EXISTS opps_by_vehicle ON opportunities (vehicle_id);
+INSERT OR IGNORE INTO meta VALUES ('version', '1');
 `;
-
-const seedFile = (name) => new URL(`../seed/${name}.json`, import.meta.url);
-/** seed/private.json (never committed) if it exists, otherwise the made-up sample. */
-export function loadSeed(name = existsSync(seedFile('private')) ? 'private' : 'sample') {
-  return JSON.parse(readFileSync(seedFile(name), 'utf8'));
-}
 
 // Approximate area centres, used only to give the pincode distance table starter values.
 // The admin can correct any distance on the Distances tab.
@@ -63,12 +64,17 @@ function roughKm([la1, lo1], [la2, lo2]) {
   return Math.max(1, Math.round(Math.hypot(kmLat, kmLon) * 1.4)); // 1.4: roads are longer than a straight line
 }
 
-export function openDb(file, { records = loadSeed(), adminPassword } = {}) {
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+export function initDb(db, { records, adminPassword }) {
   db.exec(SCHEMA);
-  if (!db.prepare('SELECT 1 FROM admins').get()) seed(db, records, adminPassword);
-  return db;
+  db.tx(() => {
+    if (!db.prepare('SELECT 1 FROM admins').get()) seed(db, records, adminPassword);
+    // Drivers used to sign in with the last 4 digits of the number plate. An empty hash never matches, so each now needs a PIN.
+    if (!db.prepare("SELECT 1 FROM meta WHERE k='driver_pins'").get()) {
+      db.prepare("UPDATE vehicles SET pass_hash=''").run();
+      db.prepare("DELETE FROM sessions WHERE role='driver'").run();
+      db.prepare("INSERT INTO meta VALUES ('driver_pins','1')").run();
+    }
+  });
 }
 
 function seed(db, records, adminPassword) {
@@ -77,17 +83,15 @@ function seed(db, records, adminPassword) {
     console.log(`ADMIN_PASSWORD is not set. The starting admin password is: ${adminPassword}`);
   }
   const now = Date.now();
-  db.exec('BEGIN');
-  db.prepare('INSERT INTO admins VALUES (?,?,1)').run('admin', hashPassword(adminPassword));
+  db.prepare('INSERT INTO admins VALUES (?,?,?)').run('admin', hashPassword(adminPassword), adminPassword.length < 10 ? 1 : 0);
   const d = db.prepare('INSERT INTO donors (id,name,address,pincode,map_link,status,created_at) VALUES (?,?,?,?,?,?,?)');
   for (const r of records.donors) d.run(...r, now);
   const s = db.prepare('INSERT INTO hunger_spots VALUES (?,?,?,?,?,?,?,?,?,?)');
   for (const r of records.hunger_spots) s.run(...r);
-  const v = db.prepare('INSERT INTO vehicles (vehicle_number,driver,pass_hash) VALUES (?,?,?)');
-  for (const [num, driver] of records.vehicles) v.run(num, driver, hashPassword(driverPassword(num)));
+  const v = db.prepare("INSERT INTO vehicles (vehicle_number,driver,pass_hash) VALUES (?,?,'')");
+  for (const [num, driver] of records.vehicles) v.run(num, driver);
   const k = db.prepare('INSERT INTO distances VALUES (?,?,?,?)');
   const pins = Object.keys(CENTRES).sort();
   for (const a of pins) for (const b of pins) if (a < b) k.run(a, b, roughKm(CENTRES[a], CENTRES[b]), 'Starter estimate');
   db.prepare("INSERT INTO meta VALUES ('last_weekly', ?)").run(String(now));
-  db.exec('COMMIT');
 }

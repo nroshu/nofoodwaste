@@ -6,7 +6,7 @@ One agent, three pages. Each has its own sign-in, a chat box, and buttons for th
 |---|---|---|
 | Donor | http://localhost:8787/donor | Donor ID and the password the donor chose |
 | NGO admin | http://localhost:8787/admin | `admin` and the `ADMIN_PASSWORD` you set in `.env` |
-| Driver | http://localhost:8787/driver | Complete vehicle number, and its last 4 digits |
+| Driver | http://localhost:8787/driver | Complete vehicle number, and a 6-digit PIN from the NGO admin |
 
 ## Start it
 
@@ -15,6 +15,8 @@ One agent, three pages. Each has its own sign-in, a chat box, and buttons for th
 3. Double-click `start.cmd` on Windows, or run `npm start`. Keep the window open while you use the pages.
 
 Donors DN1 to DN5 are starting records without passwords. On the admin page, open Donors and choose **Setup code**. The donor uses the code once to choose a password. New donors choose a password when they register.
+
+Drivers need a PIN. On the admin page, open Vehicles and drivers and choose **New PIN**. It is shown once, and it replaces any earlier PIN. Adding a vehicle, or changing a driver's name, also gives a new PIN.
 
 ## Connect Claude (optional)
 
@@ -45,10 +47,26 @@ These are additions that neither brief gives, so please check them:
 - The agent does not check whether a hunger spot already has another delivery on the way.
 - An opportunity can exist without a hunger spot while the admin is deciding.
 
-## Before you put it online
+## Put it online with Cloudflare
 
-It answers only on this computer. To publish it you need HTTPS, `SECURE_COOKIES=1`, a new admin password, and a stronger driver sign-in: anyone who sees a vehicle's number plate can work out the current one.
+The app runs as one Cloudflare Worker with one Durable Object, which holds the database and photos. The settings are in `wrangler.jsonc`. Run these in this folder, in PowerShell:
+
+1. Install the tools: `npm.cmd install`
+2. Sign in. This opens your browser: `npx.cmd wrangler login`
+3. Upload the app: `npx.cmd wrangler deploy`. The first time, it may ask you to choose a `workers.dev` name. It then prints your web address.
+4. Set the admin password, at least 10 characters: `npx.cmd wrangler secret put ADMIN_PASSWORD`. Type it when asked, never in the command. Until this is done the pages open, but nobody can sign in or register.
+5. Optional, to have Claude read the messages: `npx.cmd wrangler secret put ANTHROPIC_API_KEY`
+
+Then sign in at `/admin` on your new address, replace the sample drivers and contacts with your own, and give each driver a PIN.
+
+Good to know:
+
+- The online copy starts with the sample records. Nothing is copied from `data/` or `seed/private.json`.
+- `ADMIN_PASSWORD` only sets the first password. After that, change it on the Account tab.
+- To publish a later change, run step 3 again. The online data stays.
+- Cloudflare's free plan allows 100,000 requests, 5 million database rows read and 100,000 rows written per day, and 1 GB of data for this app. Open pages check for news every 10 seconds, about 8,600 requests a day for a page that is always in view.
+- The app has no backup or export button.
 
 ## Tests
 
-`npm test`
+`npm test` checks the app on this computer. `npm run test:cloudflare` checks the Cloudflare version in Cloudflare's local runtime, with a throwaway database and a stand-in for Claude.

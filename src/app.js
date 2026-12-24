@@ -1,21 +1,14 @@
-// HTTP layer: pages, sign-in cookies and one list of routes per persona.
-import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+// The app's web interface: takes a Request, returns a Response. The same code runs on this computer and on Cloudflare.
 import { UserError } from './agent.js';
 
-const PUBLIC = new URL('../public/', import.meta.url);
-const FILES = {
-  '/': ['index.html', 'text/html'], '/donor': ['donor.html', 'text/html'], '/admin': ['admin.html', 'text/html'], '/driver': ['driver.html', 'text/html'],
-  '/style.css': ['style.css', 'text/css'], '/common.js': ['common.js', 'text/javascript'], '/donor.js': ['donor.js', 'text/javascript'],
-  '/admin.js': ['admin.js', 'text/javascript'], '/driver.js': ['driver.js', 'text/javascript'],
-};
 const ROLES = ['donor', 'admin', 'driver'];
-const HEADERS = {
+export const HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
 };
+const MAX_BODY = 12e6;
 
-export function createApp({ agent, secureCookies = false, log = console }) {
+export function createApp({ agent, log = console }) {
   // The user id always comes from the session, never from the request.
   const routes = {
     donor: {
@@ -35,6 +28,7 @@ export function createApp({ agent, secureCookies = false, log = console }) {
       'spot-save': (_, b) => agent.saveSpot(b),
       'spot-status': (_, b) => agent.setSpotStatus(String(b.id), b.status),
       'vehicle-save': (_, b) => agent.saveVehicle(b),
+      'driver-pin': (_, b) => agent.driverPin(Number(b.id)),
       'distance-save': (_, b) => agent.saveDistance(b),
       request: (_, b) => agent.submitRequest(String(b.donor_id), b, { creatorType: 'Admin' }),
       close: (_, b) => agent.close(String(b.id), b),
@@ -47,71 +41,62 @@ export function createApp({ agent, secureCookies = false, log = console }) {
   };
   const state = { donor: (me) => agent.donorState(me), driver: (me) => agent.driverState(me), admin: () => agent.adminState() };
 
-  // Five wrong passwords for one account, or thirty tries from one address, pause sign-in for 15 minutes.
-  const tries = new Map();
-  function limited(key, max, count = false) {
-    const t = Date.now();
-    const e = tries.get(key);
-    const live = e && e.until > t ? e : { n: 0, until: t + 15 * 60000 };
-    if (count) { live.n++; if (tries.size > 10000) tries.clear(); tries.set(key, live); }
-    return live.n >= max;
-  }
+  const cookies = (request) => Object.fromEntries((request.headers.get('cookie') || '').split(';').map((c) => c.trim().split('=')).filter((c) => c.length === 2));
+  const send = (status, data, extra = {}) => new Response(JSON.stringify(data ?? { ok: true }), { status, headers: { ...HEADERS, 'Content-Type': 'application/json; charset=utf-8', ...extra } });
 
-  const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((c) => c.length === 2));
-  const cookie = (role, value, age) => `fr_${role}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${secureCookies ? '; Secure' : ''}`;
-
-  async function body(req) {
-    if (!/^application\/json\b/.test(req.headers['content-type'] || '')) throw new UserError('Send JSON.', 415);
-    const chunks = []; let size = 0;
-    for await (const c of req) { size += c.length; if (size > 12e6) throw new UserError('That is too large. Use fewer or smaller photos.', 413); chunks.push(c); }
-    let b; try { b = JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { throw new UserError('That request could not be read.'); }
+  async function readBody(request) {
+    if (!/^application\/json\b/.test(request.headers.get('content-type') || '')) throw new UserError('Send JSON.', 415);
+    const tooBig = () => new UserError('That is too large. Use fewer or smaller photos.', 413);
+    if (Number(request.headers.get('content-length')) > MAX_BODY) throw tooBig();
+    const decoder = new TextDecoder(); let text = '', size = 0;
+    if (request.body) for await (const c of request.body) { size += c.byteLength; if (size > MAX_BODY) throw tooBig(); text += decoder.decode(c, { stream: true }); }
+    let b; try { b = JSON.parse(text + decoder.decode() || '{}'); } catch { throw new UserError('That request could not be read.'); }
     if (!b || typeof b !== 'object' || Array.isArray(b)) throw new UserError('That request could not be read.');
     return b;
   }
 
-  async function handle(req, res) {
-    const send = (code, data, extra = {}) => { res.writeHead(code, { ...HEADERS, 'Content-Type': 'application/json; charset=utf-8', ...extra }); res.end(JSON.stringify(data ?? { ok: true })); };
-    const path = new URL(req.url, 'http://x').pathname;
+  async function handle(request, ip) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const cookie = (role, value, age) => `fr_${role}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}`;
+    const jar = cookies(request);
 
-    if (req.method === 'GET' && FILES[path]) {
-      const [file, type] = FILES[path];
-      res.writeHead(200, { ...HEADERS, 'Content-Type': `${type}; charset=utf-8` });
-      return res.end(readFileSync(new URL(file, PUBLIC)));
-    }
-    const jar = cookies(req);
-    if (req.method === 'GET' && path.startsWith('/photo/')) {
+    if (request.method === 'GET' && path.startsWith('/photo/')) {
       const p = agent.photo(path.slice(7), Object.fromEntries(ROLES.map((r) => [r, agent.session(r, jar[`fr_${r}`])])));
-      res.writeHead(200, { ...HEADERS, 'Content-Type': p.mime });
-      return res.end(p.data);
+      return new Response(p.data, { headers: { ...HEADERS, 'Content-Type': p.mime } });
     }
 
     const [, api, role, action, extra] = path.split('/');
     if (api !== 'api' || !ROLES.includes(role) || !action || extra) throw new UserError('Not found.', 404);
     const token = jar[`fr_${role}`];
 
-    if (req.method === 'GET' && action === 'state') {
+    if (request.method === 'GET' && action === 'state') {
       const me = agent.session(role, token);
       if (me === null) throw new UserError('Please sign in.', 401);
-      return send(200, state[role](me));
+      const v = agent.version();
+      return send(200, url.searchParams.get('v') === v ? { same: true } : { ...state[role](me), v });
     }
-    if (req.method !== 'POST') throw new UserError('Not found.', 404);
-    const origin = req.headers.origin;
-    if (origin && new URL(origin).host !== req.headers.host) throw new UserError('Request blocked.', 403);
-    const b = await body(req);
+    if (request.method !== 'POST') throw new UserError('Not found.', 404);
+    const origin = request.headers.get('origin');
+    if (origin && (!URL.canParse(origin) || new URL(origin).host !== url.host)) throw new UserError('Request blocked.', 403);
+    const b = await readBody(request);
 
-    const ip = `ip:${req.socket.remoteAddress}`;
+    // Five wrong passwords for one account, or thirty from one address, pause sign-in for 15 minutes.
+    const tooMany = 'Too many tries. Please wait 15 minutes.';
     if (action === 'login') {
-      const key = `${role}:${String(b.user).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 40)}`;
-      if (limited(key, 5) || limited(ip, 30)) throw new UserError('Too many tries. Please wait 15 minutes.', 429);
+      const account = `${role}:${String(b.user).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 40)}`;
+      if (agent.tries(account) >= 5 || agent.tries(`ip:${ip}`) >= 30) throw new UserError(tooMany, 429);
       try {
         const t = agent.login(role, b.user, b.password);
-        tries.delete(key);
+        agent.clearTries(account);
         return send(200, null, { 'Set-Cookie': cookie(role, t, 8 * 3600) });
-      } catch (e) { if (e.status === 401) { limited(key, 5, true); limited(ip, 30, true); } throw e; }
+      } catch (e) { if (e.status === 401) { agent.addTry(account); agent.addTry(`ip:${ip}`); } throw e; }
     }
     if (action === 'logout') { agent.logout(token); return send(200, null, { 'Set-Cookie': cookie(role, '', 0) }); }
     if (role === 'donor' && (action === 'register' || action === 'set-password')) {
-      if (limited(ip + action, 20, true)) throw new UserError('Too many tries. Please wait 15 minutes.', 429);
+      const key = `${action}:${ip}`;
+      if (agent.tries(key) >= 20) throw new UserError(tooMany, 429);
+      agent.addTry(key);
       return send(200, action === 'register' ? agent.registerDonor(b) : agent.donorSetPassword(b));
     }
 
@@ -122,13 +107,11 @@ export function createApp({ agent, secureCookies = false, log = console }) {
     return send(200, routes[role][action](me, b));
   }
 
-  return createServer((req, res) => {
-    handle(req, res).catch((e) => {
+  return async (request, { ip = 'unknown' } = {}) => {
+    try { return await handle(request, ip); } catch (e) {
       const known = e instanceof UserError;
       if (!known) log.error(e);
-      if (res.headersSent) return res.end();
-      res.writeHead(known ? e.status : 500, { ...HEADERS, 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: known ? e.message : 'Something went wrong. Please try again.' }));
-    });
-  });
+      return send(known ? e.status : 500, { error: known ? e.message : 'Something went wrong. Please try again.' });
+    }
+  };
 }

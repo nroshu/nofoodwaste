@@ -28,7 +28,7 @@ const job = (o, { act, tryAct }) => h('section', { class: 'card' },
     o.status === 'In-Progress' && h('button', { class: 'primary', disabled: o.waiting || o.blocked, onclick: () => deliver(o, act) }, 'Confirm delivery')));
 
 start({
-  role: 'driver', title: 'Driver', userLabel: 'Vehicle number', userProps: { placeholder: 'TS00ZZ1001', autocapitalize: 'characters' },
+  role: 'driver', title: 'Driver', userLabel: 'Vehicle number', passwordLabel: 'PIN from the NGO admin', userProps: { placeholder: 'TS00ZZ1001', autocapitalize: 'characters' },
   who: (s) => `${s.me.driver} (${s.me.vehicle_number})`,
   view(main, s, tools) {
     const now = s.jobs.filter((o) => ['Requested', 'In-Progress'].includes(o.status));

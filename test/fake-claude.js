@@ -1,0 +1,23 @@
+// Stands in for the Claude API in tests, so the real SDK is used without a key or any cost.
+import { createServer } from 'node:http';
+import { readWithPatterns } from '../src/reader.js';
+import { createClock } from '../src/clock.js';
+
+const clock = createClock('Asia/Kolkata');
+export async function fakeClaude() {
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    seen.push({ url: req.url, beta: req.headers['anthropic-beta'], body });
+    const role = /The sender is a (\w+)/.exec(body.system)[1];
+    const text = /<message>\n([\s\S]*)\n<\/message>/.exec(body.messages[0].content)[1];
+    const r = readWithPatterns({ role, text, now: Date.now(), clock });
+    const iso = (ms) => (ms ? clock.isoLocal(ms) : null);
+    const fields = { ...r, items: r.items.map((i) => ({ servings: null, ...i })), ready_by: iso(r.ready_by), safe_until: iso(r.safe_until) };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn', stop_sequence: null, content: [{ type: 'text', text: JSON.stringify(fields) }], usage: { input_tokens: 1000, output_tokens: 200 } }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}`, seen, close: () => { server.closeAllConnections(); server.close(); } };
+}

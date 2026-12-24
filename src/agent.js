@@ -1,6 +1,7 @@
 // The food rescue agent: every step in the brief, with the approval points enforced here on the server.
+import { Buffer } from 'node:buffer';
 import { randomInt } from 'node:crypto';
-import { hashPassword, checkPassword, driverPassword, normalizeVehicle, newToken, sha256 } from './auth.js';
+import { hashPassword, checkPassword, normalizeVehicle, newToken, newPin, sha256 } from './auth.js';
 import { matchSpot, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
 export class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
@@ -13,17 +14,20 @@ const pin = (v) => { const p = str(v, 6); need(/^\d{6}$/.test(p), 'Enter a 6-dig
 const link = (v) => { const s = str(v, 500); need(!s || /^https?:\/\//i.test(s), 'The map link must start with http:// or https://.'); return s || null; };
 const required = (v, label, max) => { const s = str(v, max); need(s, `Enter the ${label}.`); return s; };
 
-export function createAgent({ db, reader, rules, now = () => Date.now(), random = randomInt }) {
+export function createAgent({ db, clock, reader, rules, now = () => Date.now(), random = randomInt }) {
   const one = (sql, ...a) => db.prepare(sql).get(...a);
   const all = (sql, ...a) => db.prepare(sql).all(...a);
-  const run = (sql, ...a) => db.prepare(sql).run(...a);
+  const quietRun = (sql, ...a) => db.prepare(sql).run(...a); // for sign-in records, which no page shows
+  /** Every other change moves the version on, so an open page only reloads when there is something new. */
+  const run = (sql, ...a) => { const r = quietRun(sql, ...a); quietRun("UPDATE meta SET v=v+1 WHERE k='version'"); return r; };
+  const version = () => String(one("SELECT v FROM meta WHERE k='version'").v);
   let depth = 0;
   function tx(fn) {
     if (depth) return fn();
-    db.exec('BEGIN IMMEDIATE'); depth++;
-    try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } finally { depth--; }
+    depth++;
+    try { return db.tx(fn); } finally { depth--; }
   }
-  const time = (ms) => (ms ? new Date(ms).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : 'not set');
+  const time = clock.fmt;
   const itemText = (items) => items.map((i) => `${i.quantity} ${i.unit === 'KG' ? 'kg' : i.unit === 'G' ? 'g' : i.unit.toLowerCase()} ${i.food_item}${i.servings ? ` (${i.servings} servings)` : ''}`).join(', ');
   const audit = (who, action, detail = '') => run('INSERT INTO audit (who,action,detail,created_at) VALUES (?,?,?,?)', who, action, detail, now());
 
@@ -140,7 +144,7 @@ export function createAgent({ db, reader, rules, now = () => Date.now(), random 
         run('UPDATE hunger_spots SET name=?,address=?,pincode=?,map_link=?,people=?,contact_name=?,phone=? WHERE id=?', ...f, id);
       } else {
         id = nextId('hunger_spots', 'HSP');
-        run("INSERT INTO hunger_spots (name,address,pincode,map_link,people,contact_name,phone,id,status,record_date) VALUES (?,?,?,?,?,?,?,?,'Requested',?)", ...f, id, new Date(now()).toISOString().slice(0, 10));
+        run("INSERT INTO hunger_spots (name,address,pincode,map_link,people,contact_name,phone,id,status,record_date) VALUES (?,?,?,?,?,?,?,?,'Requested',?)", ...f, id, clock.date(now()));
       }
       audit('admin', 'hunger spot saved', id);
       return { id };
@@ -157,8 +161,7 @@ export function createAgent({ db, reader, rules, now = () => Date.now(), random 
 
   function saveVehicle(b) {
     const num = normalizeVehicle(b.vehicle_number);
-    const pass = driverPassword(num);
-    need(/^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}$/.test(num) && pass, 'Enter the complete vehicle number, for example TS00ZZ1001.');
+    need(/^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}$/.test(num), 'Enter the complete vehicle number, for example TS00ZZ1001.');
     const last = str(b.last_pincode, 6) ? pin(b.last_pincode) : null;
     const f = [num, required(b.driver, 'driver name', 80), str(b.phone, 20) || null, b.available ? 1 : 0, last];
     return tx(() => {
@@ -169,13 +172,25 @@ export function createAgent({ db, reader, rules, now = () => Date.now(), random 
         const old = one('SELECT * FROM vehicles WHERE id=?', id);
         need(old, 'That vehicle is not on record.', 404);
         run('UPDATE vehicles SET vehicle_number=?,driver=?,phone=?,available=?,last_pincode=? WHERE id=?', ...f, id);
-        if (old.vehicle_number !== num) {
-          run('UPDATE vehicles SET pass_hash=? WHERE id=?', hashPassword(pass), id);
-          run("DELETE FROM sessions WHERE role='driver' AND user_id=?", String(id));
-        }
-      } else run('INSERT INTO vehicles (vehicle_number,driver,phone,available,last_pincode,pass_hash) VALUES (?,?,?,?,?,?)', ...f, hashPassword(pass));
+        audit('admin', 'vehicle saved', num);
+        if (old.driver !== f[1]) return driverPin(id); // a new driver must not share the old driver's PIN
+        if (old.vehicle_number !== num) run("DELETE FROM sessions WHERE role='driver' AND user_id=?", String(id));
+        return {};
+      }
+      const added = run("INSERT INTO vehicles (vehicle_number,driver,phone,available,last_pincode,pass_hash) VALUES (?,?,?,?,?,'')", ...f);
       audit('admin', 'vehicle saved', num);
+      return driverPin(Number(added.lastInsertRowid));
     });
+  }
+  /** A new PIN replaces the old one and signs the driver out. Only its hash is kept, so it is shown once. */
+  function driverPin(id) {
+    const v = one('SELECT * FROM vehicles WHERE id=?', id);
+    need(v, 'That vehicle is not on record.', 404);
+    const pin = newPin();
+    run('UPDATE vehicles SET pass_hash=? WHERE id=?', hashPassword(pin), id);
+    run("DELETE FROM sessions WHERE role='driver' AND user_id=?", String(id));
+    audit('admin', 'driver PIN issued', v.vehicle_number);
+    return { pin, vehicle_number: v.vehicle_number, driver: v.driver };
   }
 
   function saveDistance(b) {
@@ -619,7 +634,8 @@ export function createAgent({ db, reader, rules, now = () => Date.now(), random 
         run("UPDATE meta SET v=? WHERE k='last_weekly'", String(now()));
         sayAdmin(weeklyText());
       }
-      run('DELETE FROM sessions WHERE expires_at<?', now());
+      quietRun('DELETE FROM sessions WHERE expires_at<?', now());
+      quietRun('DELETE FROM tries WHERE until<?', now());
     });
   }
 
@@ -775,7 +791,7 @@ export function createAgent({ db, reader, rules, now = () => Date.now(), random 
       approvals: all('SELECT * FROM approvals ORDER BY id DESC LIMIT 100').map((a) => ({ ...a, options: JSON.parse(a.options).map((o) => o.label) })),
       donors: all('SELECT id,name,address,pincode,map_link,status,contact_name,phone, pass_hash IS NOT NULL AS has_password FROM donors ORDER BY rowid'),
       spots: all('SELECT * FROM hunger_spots ORDER BY rowid'),
-      vehicles: all('SELECT id,vehicle_number,driver,phone,available,last_pincode FROM vehicles ORDER BY id').map((v) => ({ ...v, busy: busy(v.id) })),
+      vehicles: all('SELECT id,vehicle_number,driver,phone,available,last_pincode, length(pass_hash)>0 AS has_pin FROM vehicles ORDER BY id').map((v) => ({ ...v, busy: busy(v.id) })),
       distances: all('SELECT * FROM distances ORDER BY a,b'),
       opportunities: all('SELECT * FROM opportunities ORDER BY n DESC').map((o) => ({ ...view(o), donor_id: o.donor_id, spot_people: o.spot_people, notes: o.notes, proof_status: o.proof_status, closure_reason: o.closure_reason, duplicate_of: o.duplicate_of, people_estimated: o.people_fed_estimated, food_now: available(JSON.parse(o.actual_count || o.estimated_count)), proof_missing: proofGaps(o), cost: costOf(o.id) })),
       totals: totals(), messages: messagesFor('admin', 'admin'),
@@ -802,7 +818,7 @@ export function createAgent({ db, reader, rules, now = () => Date.now(), random 
     if (role === 'driver') { const v = one('SELECT * FROM vehicles WHERE vehicle_number=?', normalizeVehicle(user)); ok = checkPassword(password, v?.pass_hash); id = v?.id; }
     need(ok, 'The user ID or password is not right.', 401);
     const token = newToken();
-    run('INSERT INTO sessions VALUES (?,?,?,?)', sha256(token), role, String(id), now() + SESSION_MS);
+    quietRun('INSERT INTO sessions VALUES (?,?,?,?)', sha256(token), role, String(id), now() + SESSION_MS);
     return token;
   }
   function session(role, token) {
@@ -812,7 +828,11 @@ export function createAgent({ db, reader, rules, now = () => Date.now(), random 
     if (role === 'donor' && one('SELECT status FROM donors WHERE id=?', s.user_id)?.status !== 'Approved') return null;
     return s.user_id;
   }
-  const logout = (token) => run('DELETE FROM sessions WHERE token_hash=?', sha256(token || ''));
+  // Kept in the database, so a restart does not hand out fresh tries.
+  const tries = (k) => one('SELECT n FROM tries WHERE k=? AND until>?', k, now())?.n ?? 0;
+  const addTry = (k) => quietRun('INSERT OR REPLACE INTO tries VALUES (?,?,COALESCE((SELECT until FROM tries WHERE k=? AND until>?),?))', k, tries(k) + 1, k, now(), now() + 15 * MIN);
+  const clearTries = (k) => quietRun('DELETE FROM tries WHERE k=?', k);
+  const logout = (token) => quietRun('DELETE FROM sessions WHERE token_hash=?', sha256(token || ''));
   function adminPassword({ current, password }) {
     const a = one("SELECT * FROM admins WHERE username='admin'");
     need(checkPassword(current, a.pass_hash), 'The current password is not right.', 401);
@@ -823,9 +843,9 @@ export function createAgent({ db, reader, rules, now = () => Date.now(), random 
   }
 
   return {
-    registerDonor, donorSetPassword, login, session, logout, adminPassword, chat, tick, photo, donorState, driverState, adminState,
+    registerDonor, donorSetPassword, tries, addTry, clearTries, login, session, logout, adminPassword, chat, tick, photo, version, donorState, driverState, adminState,
     submitRequest, answerDuplicate, acknowledge, pickup, deliver, saveDonor, setDonorStatus, donorSetupCode, saveSpot, setSpotStatus,
-    saveVehicle, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText,
+    saveVehicle, driverPin, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText,
     sendWeekly: () => sayAdmin(weeklyText()),
   };
 }

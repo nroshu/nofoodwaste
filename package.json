@@ -1,15 +1,20 @@
 {
   "name": "food-rescue-agent",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Food rescue agent with separate Donor, NGO admin and Driver pages",
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
-    "test": "node --test test/"
+    "test": "node --test test/app.test.js",
+    "test:cloudflare": "node test/run-cloudflare.js",
+    "deploy": "wrangler deploy"
   },
-  "optionalDependencies": {
-    "@anthropic-ai/sdk": "*"
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
   }
 }

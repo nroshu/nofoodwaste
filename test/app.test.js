@@ -1,7 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { openDb, loadSeed } from '../src/db.js';
+import { initDb } from '../src/db.js';
+import { nodeDb, loadSeed } from '../src/node-db.js';
+import { nodeServer } from '../src/node-server.js';
+import { createClock } from '../src/clock.js';
+import Anthropic from '@anthropic-ai/sdk';
+import { fakeClaude } from './fake-claude.js';
 import { createReader, readWithPatterns } from '../src/reader.js';
 import { createAgent } from '../src/agent.js';
 import { createApp } from '../src/app.js';
@@ -10,15 +15,17 @@ import { band, matchSpot, mismatchPercent } from '../src/rules.js';
 const config = JSON.parse(readFileSync(new URL('../config.json', import.meta.url)));
 const PHOTO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const GOOD = { type: 'Cooked', time_cooked: '1 hour ago', held: 'Hot', covered: 'Yes', normal: 'Yes' };
-const NOON = new Date(2026, 11, 24, 12, 0).getTime();
+const NOON = Date.parse('2026-12-24T12:00:00+05:30');
 const H = 3600e3;
+const zone = createClock('Asia/Kolkata');
 const quiet = { warn() {}, error() {}, log() {} };
 
 async function world({ client = null } = {}) {
   const clock = { t: NOON };
-  const db = openDb(':memory:', { records: loadSeed('sample'), adminPassword: 'test-admin-1' });
-  const agent = createAgent({ db, reader: createReader({ config, client, log: quiet }), rules: config.rules, now: () => clock.t, random: () => 0 });
-  const server = createApp({ agent, log: quiet });
+  const db = nodeDb(':memory:');
+  initDb(db, { records: loadSeed('sample'), adminPassword: 'test-admin-1' });
+  const agent = createAgent({ db, clock: zone, reader: createReader({ config, client, log: quiet }), rules: config.rules, now: () => clock.t, random: () => 0 });
+  const server = nodeServer(createApp({ agent, log: quiet }), { log: quiet });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const person = (role) => {
@@ -42,7 +49,10 @@ async function world({ client = null } = {}) {
   };
   const driverOf = async (o) => {
     const p = person('driver');
-    assert.equal((await p('login', { user: o.vehicle_number, password: o.vehicle_number.slice(-4) })).code, 200);
+    const { id } = (await admin('state')).vehicles.find((x) => x.vehicle_number === o.vehicle_number);
+    const { pin } = await admin('driver-pin', { id });
+    assert.match(pin, /^\d{6}$/);
+    assert.equal((await p('login', { user: o.vehicle_number, password: pin })).code, 200);
     return p;
   };
   const opp = async (id) => (await admin('state')).opportunities.find((o) => o.id === id);
@@ -61,6 +71,22 @@ test('decision table boundaries match the brief', () => {
   assert.equal(matchSpot(30, [], 10).noFit, true);
 });
 
+test('an open page reloads only when something changed', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  const { v } = await d('state');
+  assert.deepEqual(await d(`state?v=${v}`), { code: 200, same: true });
+  w.agent.tick();
+  assert.equal((await d(`state?v=${v}`)).same, true, 'the timer alone changes nothing');
+  await d('chat', { text: 'help' });
+  const next = await d(`state?v=${v}`);
+  assert.ok(next.v !== v && next.messages.length === 2);
+  assert.equal((await w.person('donor')(`state?v=${next.v}`)).code, 401);
+  const plan = (sql) => w.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join();
+  for (const t of ['usage', 'photos', 'approvals']) assert.match(plan(`SELECT * FROM ${t} WHERE opportunity_id='x'`), /USING INDEX/);
+  w.close();
+});
+
 test('mismatch is measured per item', () => {
   const e = [{ food_item: 'Rice', quantity: 20, unit: 'KG' }];
   assert.equal(mismatchPercent(e, [{ food_item: 'rice', quantity: 25, unit: 'KG' }]), 25);
@@ -72,8 +98,9 @@ test('text patterns read items and never guess am or pm', () => {
   const r = (text, role = 'donor') => readWithPatterns({ role, text, now: NOON });
   const a = r('We have 25 kg vegetable biryani, 200 pieces of chapati and 10 kg dal, ready by 2 pm, safe until 6:30 pm');
   assert.deepEqual(a.items.map((i) => [i.food_item, i.quantity, i.unit]), [['vegetable biryani', 25, 'KG'], ['chapati', 200, 'Pieces'], ['dal', 10, 'KG']]);
-  assert.equal(new Date(a.ready_by).getHours(), 14);
-  assert.equal(new Date(a.safe_until).getMinutes(), 30);
+  assert.equal(zone.isoLocal(a.ready_by), '2026-12-24T14:00');
+  assert.equal(zone.isoLocal(a.safe_until), '2026-12-24T18:30');
+  assert.equal(zone.isoLocal(r('rice 5 kg safe until tomorrow 9 am').safe_until), '2026-12-25T09:00');
   assert.equal(r('Rice 25 kg, ready by 2').ready_by, null);
   assert.deepEqual(r('Rice 25 kg').items, [{ food_item: 'Rice', quantity: 25, unit: 'KG' }]);
   assert.equal(r('What is the cricket score?').intent, 'other');
@@ -170,13 +197,32 @@ test('registration: no sign-in before approval, and wrong passwords pause the ac
   w.close();
 });
 
-test('driver sign-in follows the vehicle number the admin sets', async () => {
+test('drivers sign in with a PIN that only the admin can issue', async () => {
   const w = await world();
-  assert.equal((await w.admin('vehicle-save', { id: 1, vehicle_number: 'TS00ZZ5555', driver: 'Sample Driver 1', available: true })).code, 200);
   const p = w.person('driver');
-  assert.equal((await p('login', { user: 'TS00ZZ1001', password: '1001' })).code, 401);
-  assert.equal((await p('login', { user: 'ts00 zz 5555', password: '5555' })).code, 200);
+  assert.equal((await p('login', { user: 'TS00ZZ1001', password: '1001' })).code, 401, 'the number plate is not a password');
+  const { pin } = await w.admin('driver-pin', { id: 1 });
+  assert.equal((await p('login', { user: 'ts00 zz 1001', password: pin })).code, 200);
+  const again = await w.admin('driver-pin', { id: 1 });
+  assert.equal((await p('state')).code, 401, 'a new PIN signs the driver out');
+  assert.equal((await p('login', { user: 'TS00ZZ1001', password: again.pin })).code, 200);
+  const renamed = await w.admin('vehicle-save', { id: 1, vehicle_number: 'TS00ZZ1001', driver: 'New Driver', available: true });
+  assert.match(renamed.pin, /^\d{6}$/);
+  assert.equal((await p('state')).code, 401, 'a new driver name replaces the PIN');
+  const added = await w.admin('vehicle-save', { vehicle_number: 'TS00ZZ7777', driver: 'Extra', available: true });
+  assert.equal((await p('login', { user: 'TS00ZZ7777', password: added.pin })).code, 200);
+  const all = JSON.stringify(await w.admin('state'));
+  assert.ok(![pin, again.pin, renamed.pin, added.pin].some((x) => all.includes(`"${x}"`)));
   w.close();
+});
+
+test('an older database loses its number plate passwords', () => {
+  const db = nodeDb(':memory:');
+  const opts = { records: loadSeed('sample'), adminPassword: 'test-admin-1' };
+  initDb(db, opts);
+  db.exec("UPDATE vehicles SET pass_hash='old'; DELETE FROM meta WHERE k='driver_pins'");
+  initDb(db, opts);
+  assert.ok(db.prepare('SELECT pass_hash FROM vehicles').all().every((v) => v.pass_hash === ''));
 });
 
 test('hunger spot: ratio of 3 or more waits for the admin, who can split it', async () => {
@@ -272,16 +318,16 @@ test('missing details are asked for once, then sent to the admin', async () => {
 });
 
 test('with Claude connected, real token counts are used', async () => {
-  const sent = [];
-  const reply = { intent: 'request', items: [{ food_item: 'Rice', quantity: 30, unit: 'KG', servings: null }], servings: null, ready_by: '2026-12-24T13:00', safe_until: '2026-12-24T18:00', pickup_location: null, opportunity_id: null, target_id: null, reason: null };
-  const client = { beta: { messages: { create: async (r) => { sent.push(r); return { model: 'claude-opus-5-6', stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(reply) }], usage: { input_tokens: 1000, output_tokens: 200 } }; } } } };
-  const w = await world({ client });
+  const fake = await fakeClaude();
+  const w = await world({ client: new Anthropic({ apiKey: 'not-a-real-key', baseURL: fake.url }) });
   const d = await w.donor('DN3');
-  await d('chat', { text: 'thirty kilos of rice, ready at one, good till six tonight' });
+  await d('chat', { text: '30 kg rice, ready by 1 pm, safe until 6 pm' });
   const o = await w.opp('OPP0001');
   assert.equal(o.cost.donor.tokens, 1200);
   assert.ok(Math.abs(o.cost.donor.cost - 0.008) < 1e-9);
   assert.equal(o.cost.estimated, false);
-  assert.equal(sent[0].model, 'claude-opus-5-6');
-  w.close();
+  assert.equal(o.safe_until, NOON + 6 * H);
+  assert.equal(fake.seen[0].body.model, 'claude-opus-5-6');
+  assert.match(fake.seen[0].beta, /server-side-fallback/);
+  fake.close(); w.close();
 });
