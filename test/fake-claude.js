@@ -12,7 +12,9 @@ export async function fakeClaude({ now = Date.now } = {}) {
     seen.push({ url: req.url, beta: req.headers['anthropic-beta'], body });
     const role = /The sender is a (\w+)/.exec(body.system)[1];
     const text = /<message>\n([\s\S]*)\n<\/message>/.exec(body.messages[0].content)[1];
-    const r = readWithPatterns({ role, text, now: now(), clock });
+    const asked = /asked for: (\w+)\. Details so far/.exec(body.messages[0].content);
+    const adding = asked && { asked: asked[1] };
+    const r = readWithPatterns({ role, text, now: now(), clock, adding });
     const iso = (ms) => (ms ? clock.isoLocal(ms) : null);
     const fields = { ...r, items: r.items.map((i) => ({ servings: null, ...i })), ready_by: iso(r.ready_by), safe_until: iso(r.safe_until) };
     res.writeHead(200, { 'content-type': 'application/json' });

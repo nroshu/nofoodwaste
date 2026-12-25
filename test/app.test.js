@@ -87,6 +87,68 @@ test('an open page reloads only when something changed', async () => {
   w.close();
 });
 
+test('admin adds donors and hunger spots by chat', async () => {
+  const w = await world();
+  const say = async (text) => { assert.equal((await w.admin('chat', { text })).code, 200); const s = await w.admin('state'); return { ...s.messages.at(-1), s }; };
+  let r = await say('Please add a new donor');
+  assert.match(r.text, /name of the donor/);
+  assert.match((await say('Costa Close Kitchen')).text, /full address/, 'command words inside an answer are not commands');
+  assert.match((await say('12 Road No. 3, Banjara Hills, Hyderabad 500034')).text, /contact person/, 'the pincode was read from the address');
+  assert.match((await say('status')).text, /no open opportunities[\s\S]*still adding a donor[\s\S]*contact person/);
+  assert.match((await say('Test Person, 98000 00001')).text, /Maps link/);
+  assert.match((await say('ftp://x')).text, /must start with http/);
+  r = await say('skip');
+  assert.match(r.text, /Address: 12 Road No\. 3, Banjara Hills, Hyderabad\nPincode: 500034\nContact person: Test Person\nPhone: 98000 00001\nGoogle Maps link: Not given/);
+  assert.equal(r.s.donors.length, 5, 'nothing is saved before the admin confirms');
+  assert.match((await say('change phone to 98000 00002')).text, /Phone: 98000 00002/);
+  assert.match((await say('change contact person')).text, /contact person/);
+  await say('Someone Else');
+  r = await say('yes');
+  const d = r.s.donors.at(-1);
+  assert.deepEqual([d.id, d.name, d.pincode, d.contact_name, d.phone, d.status, d.has_password], ['DN6', 'Costa Close Kitchen', '500034', 'Someone Else', '98000 00002', 'Requested', 0]);
+  assert.deepEqual(r.actions.map((x) => x.type), ['donor-status', 'donor-code']);
+  assert.match((await say('yes')).text, /no question waiting/);
+
+  r = await say('create a hunger spot called Home for the Aged at 5 Lake View, Kukatpally 500072 for 1,200 people');
+  assert.match(r.text, /contact person/);
+  await say('no');
+  await say('skip');
+  r = await say('none');
+  assert.match(r.text, /Name: Home for the Aged\nAddress: 5 Lake View, Kukatpally\nPincode: 500072\nPeople to be fed: 1200/);
+  assert.match((await say('add a donor')).text, /still adding a hunger spot/);
+  r = await say('ok');
+  assert.deepEqual([r.s.spots.at(-1).id, r.s.spots.at(-1).people, r.s.spots.at(-1).status], ['HSP8', 1200, 'Requested']);
+
+  r = await say('add hunger spot\nname: Costa Close Kitchen\naddress: 1 A Street\npincode: 5000\npeople: some');
+  assert.match(r.text, /6-digit pincode[\s\S]*whole number/);
+  await say('500034');
+  assert.match((await say('skip')).text, /I need this one/);
+  assert.match((await say('about 40 people')).text, /contact person/);
+  assert.match((await say('cancel')).text, /No hunger spot was created/);
+  assert.equal((await w.admin('state')).spots.length, 6);
+
+  await say('add donor Costa Close Kitchen');
+  await say('address: 9 B Street 500033, contact: A Person, phone: 98000 00003, map link: https://maps.example/x');
+  assert.match((await w.admin('state')).messages.at(-1).text, /already on record/);
+  w.clock.t += H + 1;
+  assert.match((await say('what is pending')).text, /^Waiting for you[^]*(?<!still adding a donor\.[^]*)$/, 'a forgotten question expires');
+  for (const [t, i] of [['new donor registrations waiting?', 'pending'], ['approve DN4', 'approve'], ['cost', 'cost']]) assert.equal(readWithPatterns({ role: 'admin', text: t, now: NOON }).intent, i);
+  assert.notEqual((await w.donor('DN3')) && readWithPatterns({ role: 'donor', text: 'add a donor', now: NOON }).intent, 'add_donor');
+  w.close();
+});
+
+test('with Claude connected, the admin can still add places by chat', async (t) => {
+  const fake = await fakeClaude({ now: () => NOON });
+  t.after(() => fake.close());
+  const w = await world({ client: new Anthropic({ apiKey: 'not-a-real-key', baseURL: fake.url }) });
+  for (const text of ['add a donor', 'Test Kitchen', '1 A Street 500034', 'skip', 'skip', 'skip', 'yes']) assert.equal((await w.admin('chat', { text })).code, 200);
+  assert.equal((await w.admin('state')).donors.at(-1).name, 'Test Kitchen');
+  const schema = JSON.stringify(fake.seen[0].body.output_config.format.schema);
+  assert.ok(schema.split('anyOf').length - 1 <= 16, 'within the API limit on optional fields');
+  assert.match(fake.seen[1].body.messages[0].content, /asked for: name/);
+  w.close();
+});
+
 test('mismatch is measured per item', () => {
   const e = [{ food_item: 'Rice', quantity: 20, unit: 'KG' }];
   assert.equal(mismatchPercent(e, [{ food_item: 'rice', quantity: 25, unit: 'KG' }]), 25);

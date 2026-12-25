@@ -6,10 +6,10 @@ import { createClock } from './clock.js';
 export const INTENTS = {
   donor: ['request', 'status', 'yes', 'no', 'help', 'other'],
   driver: ['ack', 'pickup', 'deliver', 'status', 'help', 'other'],
-  admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'help', 'other'],
+  admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'add_donor', 'add_spot', 'answer', 'skip', 'change', 'yes', 'cancel', 'help', 'other'],
 };
 
-const EMPTY = { items: [], servings: null, ready_by: null, safe_until: null, pickup_location: null, opportunity_id: null, target_id: null, reason: null };
+const EMPTY = { items: [], servings: null, ready_by: null, safe_until: null, pickup_location: null, opportunity_id: null, target_id: null, reason: null, place: {}, field: null };
 
 const UNIT_WORDS = {
   KG: 'kgs?|kilos?|kilograms?', G: 'g|gms?|grams?', Pieces: 'pieces?|pcs|nos', Plates: 'plates?', Packets: 'packets?|packs?',
@@ -33,10 +33,89 @@ function toTime(m, nowMs, clock) {
   return clock.at(nowMs, hour, min, m[1] || m[5] ? 1 : 0);
 }
 
-export function readWithPatterns({ role, text, now, clock = createClock() }) {
+// ---------- adding a donor or hunger spot by chat ----------
+const LABELS = {
+  name: 'name', address: 'address', pincode: 'pin\\s?code|pin', people: 'number of people|people to be fed|people|capacity',
+  contact_name: 'contact person|contact name|contact', phone: 'phone number|phone|mobile number|mobile', map_link: 'google maps? link|maps? link|map',
+};
+const LABEL_RE = Object.values(LABELS).join('|');
+const labelOf = (w) => Object.keys(LABELS).find((k) => new RegExp(`^(?:${LABELS[k]})$`, 'i').test(w));
+const PHONE = /\+?\d[\d\s-]{7,15}\d/;
+const tidy = (s) => s.replace(/\s+/g, ' ').replace(/^[\s,;:.-]+|[\s,;:-]+$/g, '');
+
+/** Splits one answer into fields: an address may carry its pincode, and a contact their phone number. */
+function readField(field, value) {
+  let v = value.trim();
+  const out = {};
+  const url = /https?:\/\/\S+/i.exec(v);
+  if (url && field !== 'map_link') { out.map_link = url[0]; v = v.replace(url[0], ' '); }
+  if (field === 'address') {
+    const code = /(?:\bpin\s?code\b\s*[:=]?\s*)?\b(\d{6}|\d{3} \d{3})\b(?!.*\b\d{6}\b)/i.exec(v);
+    if (code) { out.pincode = code[1].replace(' ', ''); v = v.replace(code[0], ' '); }
+  } else if (field === 'contact_name') {
+    const phone = PHONE.exec(v);
+    if (phone) { out.phone = tidy(phone[0]); v = v.replace(phone[0], ' '); }
+  } else if (field === 'pincode') v = v.replace(/^(\d{3}) (\d{3})$/, '$1$2');
+  else if (field === 'people') v = /\d+(?:\.\d+)?/.exec(v.replace(/(\d),(?=\d{3}\b)/g, '$1'))?.[0] ?? v;
+  else if (field === 'map_link' && url) v = url[0];
+  v = field === 'map_link' ? v.trim() : tidy(v);
+  if (v) out[field] = v;
+  return out;
+}
+/** "name: Asha Home, address: 1 Main Road 500034" */
+function readLabelled(t) {
+  const marks = [...t.matchAll(new RegExp(`(?:^|[,;\\n]|\\band\\b)\\s*(${LABEL_RE})\\s*[:=]\\s*`, 'gi'))];
+  const out = {};
+  marks.forEach((m, i) => Object.assign(out, readField(labelOf(m[1]), t.slice(m.index + m[0].length, marks[i + 1]?.index))));
+  return out;
+}
+const ADD = /\b(?:add|create|register|enter|set\s?up|onboard)\b[^.:\n]{0,25}?\b(donor|hunger\s?spot)s?\b|^\s*new\s+(donor|hunger\s?spot)\b(?!\s*(?:registration|request)|s)/i;
+function readAdd(t) {
+  const m = ADD.exec(t);
+  if (!m) return null;
+  let rest = t.slice(m.index + m[0].length).replace(/^\s+locations?\b/i, '');
+  const place = readLabelled(rest.replace(/^\s*(?:with|,|:|-)\s*/i, ''));
+  if (!Object.keys(place).length) {
+    const people = /\b(?:for|feeds?|with|has|of)?\s*(?:about\s+)?(\d[\d,]*)\s+(?:people|persons|children|residents|beds)\b/i.exec(rest);
+    if (people) { place.people = people[1].replace(/,/g, ''); rest = rest.replace(people[0], ' '); }
+    const named = /^\s*[:,-]?\s*(?:called|named)\s+(.+)$/is.exec(rest) || /^\s*[:,-]?\s*([A-Z].+)$/s.exec(rest);
+    if (named) {
+      const [, name, address] = /^(.+?)(?:\s+at\s+|\s*[,;\n]\s*)(.+)$/s.exec(named[1]) || [null, named[1], ''];
+      Object.assign(place, readField('name', name), address ? readField('address', address) : {});
+    }
+  }
+  return { intent: /donor/i.test(m[1] || m[2]) ? 'add_donor' : 'add_spot', place };
+}
+// While the agent is waiting for an answer, only these exact commands are read as something else.
+const COMMAND = /^\s*(?:help|pending|summary|weekly summary|status|costs?|what(?:'s| is) (?:pending|waiting)(?: for me)?|(?:what is the )?(?:status|cost|close|approve)(?: of)?\s+(?:opp|dn|hsp)[-\s]?\d+)\s*[?.!]*\s*$/i;
+function readAnswer(t, asked) {
+  if (/^\s*(?:please\s+)?(?:cancel|stop|forget it|never\s?mind)(?:\s+(?:it|this|that))?\s*[.!]*\s*$/i.test(t)) return { intent: 'cancel' };
+  if (COMMAND.test(t)) return null;
+  const add = /^\s*(?:please\s+)?(?:add|create|register|new)\b/i.test(t) && readAdd(t);
+  if (add) return add;
+  const change = new RegExp(`^\\s*(?:please\\s+)?(?:change|correct|edit|update|fix)\\s+(?:the\\s+)?(${LABEL_RE})\\b\\s*(?:to\\b|is\\b|[:=])?\\s*(.*)$`, 'is').exec(t);
+  if (change) { const field = labelOf(change[1]); return change[2].trim() ? { intent: 'answer', place: readField(field, change[2]) } : { intent: 'change', field }; }
+  const place = readLabelled(t);
+  if (Object.keys(place).length) return { intent: 'answer', place };
+  if (asked === 'confirm') {
+    if (/^\s*(?:yes|yeah|yep|ok|okay|save|create|confirm|correct|go ahead|looks good)\b[^\d]{0,30}$/i.test(t)) return { intent: 'yes' };
+    return { intent: 'change' };
+  }
+  if (/^\s*(?:skip|none|no|nil|n\/?a|-|not (?:known|available|sure)|(?:i )?(?:don'?t|do not) (?:know|have)(?: (?:it|one|that))?)\s*[.!]*\s*$/i.test(t)) return { intent: 'skip' };
+  return { intent: 'answer', place: readField(asked, t) };
+}
+
+/** adding: what the agent is waiting for when the admin is adding a donor or hunger spot, as { asked }. */
+export function readWithPatterns({ role, text, now, clock = createClock(), adding = null }) {
   const out = { ...EMPTY, intent: 'other', items: [] };
   const t = text.trim();
   const has = (re) => re.test(t);
+
+  if (role === 'admin') {
+    const r = adding ? readAnswer(t, adding.asked) : readAdd(t);
+    if (r) return { ...out, ...r };
+    if (!adding && /^\s*(?:yes|no|ok|okay|skip|cancel)\s*[.!]*\s*$/i.test(t)) return { ...out, intent: 'answer' }; // nothing was asked: the agent says so
+  }
 
   const add = (name, q, u) => {
     const clean = name.replace(/^(?:hi|hello|we|i|have|has|there|is|are|about|some|got|picked|up|collected|also|and|the|of|surplus|excess|leftover)\s+/gi, '')
@@ -94,7 +173,17 @@ export function readWithPatterns({ role, text, now, clock = createClock() }) {
 }
 
 const nullable = (type) => ({ anyOf: [{ type }, { type: 'null' }] });
-const schemaFor = (role) => ({
+const adminSchema = {
+  type: 'object', additionalProperties: false, required: ['intent', 'opportunity_id', 'target_id', 'reason', 'place'],
+  properties: {
+    intent: { type: 'string', enum: INTENTS.admin }, opportunity_id: nullable('string'), target_id: nullable('string'), reason: nullable('string'),
+    place: {
+      type: 'object', additionalProperties: false, required: ['name', 'address', 'pincode', 'people', 'contact_name', 'phone', 'map_link'],
+      properties: { name: nullable('string'), address: nullable('string'), pincode: nullable('string'), people: nullable('number'), contact_name: nullable('string'), phone: nullable('string'), map_link: nullable('string') },
+    },
+  },
+};
+const schemaFor = (role) => (role === 'admin' ? adminSchema : {
   type: 'object', additionalProperties: false,
   required: ['intent', 'items', 'servings', 'ready_by', 'safe_until', 'pickup_location', 'opportunity_id', 'target_id', 'reason'],
   properties: {
@@ -117,7 +206,7 @@ const schemaFor = (role) => ({
 const ROLE_HELP = {
   donor: 'request = giving details of surplus food to rescue (including answers that fill in missing details); status = asking about their requests; yes/no = answering whether this is a new batch.',
   driver: 'ack = accepting the assigned job; pickup = food collected; deliver = food handed over; status = asking about the job.',
-  admin: 'pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary.',
+  admin: 'pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary; add_donor / add_spot = starting to add a new donor or hunger spot. Only while the agent is adding one: answer = giving any of its details, or a corrected detail; skip = they do not have the detail asked for; change = something is wrong but not what the new value is; yes = confirming the summary; cancel = stop adding it. "place" holds the details of the donor or hunger spot being added, with the 6-digit pincode kept out of the address; use null for anything not stated.',
 };
 
 const systemPrompt = (role) => `You read messages sent to a food rescue agent and copy what they say into JSON fields. You do not make decisions or answer the person.
@@ -147,7 +236,7 @@ export function createReader({ config, client = null, clock = createClock(config
     try {
       const p = JSON.parse(response.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
       if (!INTENTS[role].includes(p.intent)) return { usage, parsed: null, why: 'unknown intent' };
-      return { usage, parsed: { ...EMPTY, ...p, ready_by: clock.parse(p.ready_by), safe_until: clock.parse(p.safe_until) } };
+      return { usage, parsed: { ...EMPTY, ...p, place: p.place || {}, ready_by: clock.parse(p.ready_by), safe_until: clock.parse(p.safe_until) } };
     } catch { return { usage, parsed: null, why: 'unreadable reply' }; }
   }
 

@@ -99,6 +99,11 @@ start({
     if (a.type === 'approval') { tab = 'approvals'; t.redraw(); }
     if (a.type === 'tab') { tab = a.tab; t.redraw(); }
     if (a.type === 'opportunity') { const o = s.opportunities.find((x) => x.id === a.id); if (o) review(o, t); }
+    if (a.type === 'say') {
+      const latest = s.messages.flatMap((m) => m.actions).filter((x) => x.type === 'say').at(-1);
+      if (latest?.id === a.id) t.tryAct('chat', { text: a.text }); else dialog('Already answered', h('p', {}, 'That question is no longer waiting. Please use the latest message.'));
+    }
+    if (a.type === 'donor-code') { const d = s.donors.find((x) => x.id === a.id); if (d) setupCode(d, 'donor-code', t.act); }
     if (a.type === 'donor-status') t.tryAct('donor-status', { id: a.id, status: a.status });
     if (a.type === 'spot-status') t.tryAct('spot-status', { id: a.id, status: a.status });
   },

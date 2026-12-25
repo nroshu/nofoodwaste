@@ -82,6 +82,16 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       }
     }),
 
+    t.test('admin adds a donor and a hunger spot by chat', async () => {
+      const say = async (text) => assert.equal((await admin('chat', { text })).code, 200);
+      for (const x of ['add a donor', 'Chat Kitchen', '1 A Street 500034', 'skip', 'skip', 'skip', 'yes']) await say(x);
+      for (const x of ['add a hunger spot', 'Chat Shelter', '2 B Street 500072', '40', 'A Person, 98000 00001', 'skip', 'yes']) await say(x);
+      const s = await admin('state');
+      assert.equal(s.donors.find((x) => x.name === 'Chat Kitchen').status, 'Requested');
+      const spot = s.spots.find((x) => x.name === 'Chat Shelter');
+      assert.deepEqual([spot.people, spot.pincode, spot.phone, spot.status], [40, '500072', '98000 00001', 'Requested']);
+    }),
+
     t.test('a failed action leaves nothing half done', async () => {
       const before = (await admin('state')).vehicles.length;
       assert.equal((await admin('vehicle-save', { vehicle_number: 'TS00ZZ1001', driver: 'X', available: true })).code, 400);

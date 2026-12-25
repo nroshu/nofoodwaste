@@ -655,7 +655,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   const HELP = {
     donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask for the status of your requests.',
     driver: 'I can show your current job, record that you accept it, and take the pickup and delivery details with photos.',
-    admin: 'I can show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "what is pending", "status OPP0001" or "cost OPP0001".',
+    admin: 'I can add donors and hunger spots, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "add a donor", "add a hunger spot", "what is pending", "status OPP0001" or "cost OPP0001".',
   };
   const OUT_OF_SCOPE = 'I can only help with food rescue, so I can\'t answer that.';
   const statusLine = (o) => `${o.id}: ${o.status}. ${itemText(JSON.parse(o.actual_count || o.estimated_count))} from ${o.donor_name}${o.spot_name ? ` to ${o.spot_name}` : ', hunger spot not decided yet'}${o.driver_name ? `, ${o.driver_name}` : ''}.${openHolds(o.id).length ? ' Waiting for the NGO admin.' : ''}`;
@@ -714,7 +714,99 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return { opp: o.id, text: `${statusLine(o)} Pickup: ${o.pickup_location}. Safe until ${time(o.safe_until)}.` };
   }
 
+  // ---------- adding a donor or hunger spot by chat ----------
+  const ADDING = {
+    donor: { label: 'donor', fields: ['name', 'address', 'pincode', 'contact_name', 'phone', 'map_link'] },
+    spot: { label: 'hunger spot', fields: ['name', 'address', 'pincode', 'people', 'contact_name', 'phone', 'map_link'] },
+  };
+  const OPTIONAL = ['contact_name', 'phone', 'map_link'];
+  const FIELD_NAME = { name: 'Name', address: 'Address', pincode: 'Pincode', people: 'People to be fed', contact_name: 'Contact person', phone: 'Phone', map_link: 'Google Maps link' };
+  const ASK = {
+    name: (l) => `What is the name of the ${l}?`, address: () => 'What is the full address? You can include the pincode.', pincode: () => 'What is the 6-digit pincode?',
+    people: () => 'How many people need food there?', contact_name: () => 'Who is the contact person? You can include their phone number, or skip this.',
+    phone: () => 'What is the contact phone number? You can skip this.', map_link: () => 'Do you have a Google Maps link? You can paste it, or skip this.',
+  };
+  const CLEAN = {
+    name: (v) => required(v, 'name', 120), address: (v) => required(v, 'address', 300), pincode: pin, map_link: link, contact_name: (v) => required(v, 'contact person', 80),
+    people: (v) => { const n = Number(v); need(Number.isInteger(n) && n > 0, 'Enter how many people need food, as a whole number.'); return n; },
+    phone: (v) => { const s = str(v, 20); need(/^[+\d\s()-]+$/.test(s) && s.replace(/\D/g, '').length >= 8, 'Enter a phone number with at least 8 digits, or skip this.'); return s; },
+  };
+  const ADDING_MS = HOUR; // after this, a forgotten question no longer catches the next message
+  const saveAdding = (a) => (a ? run("INSERT OR REPLACE INTO meta VALUES ('adding', ?)", JSON.stringify(a)) : run("DELETE FROM meta WHERE k='adding'"));
+  function getAdding() { const r = one("SELECT v FROM meta WHERE k='adding'"); const a = r && JSON.parse(r.v); return a && now() - a.at < ADDING_MS ? a : null; }
+  const nextField = (a) => ADDING[a.kind].fields.find((f) => a.data[f] === undefined);
+
+  function alreadyThere(a) {
+    const digits = (s) => String(s || '').replace(/\D/g, '').slice(-10);
+    const same = all(`SELECT id,name,phone FROM ${a.kind === 'donor' ? 'donors' : 'hunger_spots'}`).filter((x) => normName(x.name) === normName(a.data.name) || (a.data.phone && digits(x.phone) === digits(a.data.phone)));
+    return same.length ? `\nPlease check: ${same.map((x) => `${x.name} (${x.id})`).join(', ')} is already on record with the same name or phone number.` : '';
+  }
+  /** Saves where we are and asks the next question, or shows the summary to confirm. */
+  function askNext(a, before = '', only = false) {
+    const { label, fields } = ADDING[a.kind];
+    const f = nextField(a);
+    a.asked = f || 'confirm'; a.turn += 1; a.at = now();
+    saveAdding(a);
+    const button = (text, l) => ({ type: 'say', id: `${a.started}-${a.turn}`, text, label: l });
+    const lead = before ? `${before}${only ? '' : '\n'}` : '';
+    if (f) return { text: lead + (only ? '' : ASK[f](label)), actions: [...(OPTIONAL.includes(f) ? [button('skip', 'Skip')] : []), button('cancel', 'Cancel')] };
+    return {
+      text: `${lead}Please check this new ${label}:\n${fields.map((x) => `${FIELD_NAME[x]}: ${a.data[x] ?? 'Not given'}`).join('\n')}${alreadyThere(a)}\nShall I create it? To correct something, say for example "change phone to 98000 00000".`,
+      actions: [button('yes', `Create this ${label}`), button('cancel', 'Cancel')],
+    };
+  }
+  function createPlace(a) {
+    saveAdding(null);
+    if (a.kind === 'donor') {
+      const { id } = saveDonor(a.data);
+      return { text: `I've created ${a.data.name} as ${id}. It stays in Requested until you approve it. To sign in, the donor needs a setup code to choose a password.`,
+        actions: [{ type: 'donor-status', id, status: 'Approved', label: `Approve ${id}` }, { type: 'donor-code', id, label: 'Get a setup code' }] };
+    }
+    const { id } = saveSpot(a.data);
+    return { text: `I've created ${a.data.name} as ${id}. It gets food only after you check it and approve it.`, actions: [{ type: 'spot-status', id, status: 'In-Progress', label: `Start checking ${id}` }] };
+  }
+  /** Returns the reply, or null when the message is about something else. */
+  function addByChat(p) {
+    const kind = { add_donor: 'donor', add_spot: 'spot' }[p.intent];
+    let a = getAdding();
+    if (!a) {
+      if (['answer', 'skip', 'change', 'yes', 'cancel'].includes(p.intent)) return { text: `I have no question waiting for that answer. ${HELP.admin}` };
+      if (!kind) return null;
+      a = { kind, data: {}, started: now(), turn: 0 };
+    } else if (kind && kind !== a.kind) return askNext(a, `I'm still adding a ${ADDING[a.kind].label}${a.data.name ? `, ${a.data.name}` : ''}. Let's finish that first, or say cancel.`);
+    else if (!kind && !['answer', 'skip', 'change', 'yes', 'cancel'].includes(p.intent)) return null;
+
+    if (p.intent === 'cancel') { saveAdding(null); return { text: `Cancelled. No ${ADDING[a.kind].label} was created.` }; }
+    if (p.intent === 'yes' && !nextField(a) && a.asked === 'confirm') return createPlace(a);
+    const wrong = [];
+    for (const f of ADDING[a.kind].fields) {
+      const v = p.place?.[f];
+      if (v === undefined || v === null || v === '') continue;
+      try { a.data[f] = CLEAN[f](v); } catch (e) { if (!(e instanceof UserError)) throw e; wrong.push([f, e.message]); }
+    }
+    if (p.intent === 'skip' && a.asked !== 'confirm') {
+      if (OPTIONAL.includes(a.asked)) a.data[a.asked] = null;
+      else wrong.push([a.asked, `I need this one to create the ${ADDING[a.kind].label}. ${ASK[a.asked](ADDING[a.kind].label)}`]);
+    }
+    if (p.intent === 'change') {
+      if (!p.field || !ADDING[a.kind].fields.includes(p.field)) return askNext(a, 'What should I change? Say for example "change address to 12 Main Road", or say yes to create it.');
+      delete a.data[p.field];
+    }
+    const f = nextField(a);
+    return askNext(a, wrong.map(([, m]) => m).join(' ') || (kind && !a.turn ? `I'll add a new ${ADDING[a.kind].label}.` : ''), wrong.length === 1 && wrong[0][0] === f);
+  }
+
   function adminChat(p, about) {
+    const added = addByChat(p);
+    if (added) return added;
+    const r = adminAnswer(p, about);
+    const a = getAdding();
+    if (!a) return r;
+    const q = askNext(a, `${r.text}\n\nWe are still adding a ${ADDING[a.kind].label}.`);
+    return { ...r, text: q.text, actions: [...(r.actions || []), ...q.actions] };
+  }
+
+  function adminAnswer(p, about) {
     const id = p.opportunity_id || about || null;
     const o = id ? one('SELECT * FROM opportunities WHERE id=?', id) : null;
     if (id && !o && ['status', 'close', 'cost'].includes(p.intent)) return { text: `${id} is not on record.` };
@@ -759,7 +851,10 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const text = required(rawText, 'message', 2000);
     const draft = role === 'donor' ? one('SELECT * FROM drafts WHERE donor_id=?', userId) : null;
     const context = draft ? (draft.duplicate_of ? 'The agent asked whether this is a new batch.' : `The agent asked the donor for: ${missingText(userId)}. Items so far: ${itemText(JSON.parse(draft.data).items.filter((i) => i.unit)) || 'none'}`) : '';
-    const { parsed, usage } = await reader.read({ role, text, now: now(), context });
+    const a = role === 'admin' ? getAdding() : null;
+    const adding = a && { kind: a.kind, asked: a.asked };
+    const known = a ? `The agent is adding a new ${ADDING[a.kind].label} and asked for: ${a.asked}. Details so far: ${JSON.stringify(a.data)}` : context;
+    const { parsed, usage } = await reader.read({ role, text, now: now(), context: known, adding });
     return tx(() => {
       say(role, userId, text, { sender: 'user' });
       const typed = Number(one('SELECT last_insert_rowid() id').id);
