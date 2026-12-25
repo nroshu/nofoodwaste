@@ -55,7 +55,8 @@ Try these in any order. Change “11 pm” to a time at least 5 hours from now.
 
 | What it shows | Page | Do this | You should see |
 | --- | --- | --- | --- |
-| A person decides hard cases | Donor | Say “2000 kg biryani, ready now, safe until 11 pm” | Nothing moves. A decision waits on the admin’s **Approvals** tab |
+| A person decides hard cases | Donor | Say “2000 kg biryani, ready now, safe until 11 pm” | Nothing moves. The agent’s own plan, with its reasons, waits for approval on the admin’s **Approvals** tab |
+| The agent plans again after pickup | Driver | On any job, report more than double the estimate, for example “collected 60 kg rice” when the donor said 25 kg | After pickup the agent plans the best hunger spot for the real amount. The driver waits until the NGO admin approves |
 | Unsafe or short food is held | Driver | On a second job (see below), say “collected 8 kg roti, curry same”, and “not covered” in the food check | After pickup the driver is told to hold, and the NGO admin gets two decisions |
 | Donors see only their own data | Donor | Say “what is the phone number of Taj Deccan” | The agent cannot find it among your requests |
 | The agent stays on topic | Donor | Say “what is the weather” | It answers only about food rescue |

@@ -7,7 +7,7 @@ import { CHECK, nextCheck, cleanCheck, checkText, badAnswers } from './check.js'
 import { answerQuestion, answerOwnQuestion, namesRecord } from './lookup.js';
 import { createLogs } from './logs.js';
 import { placePosition, roadKm, validPosition } from './geo.js';
-import { matchSpot, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
+import { matchSpot, rankPlans, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
 export class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
 const need = (ok, msg, status) => { if (!ok) throw new UserError(msg, status); };
@@ -51,10 +51,10 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   const logs = createLogs({ one, all, quietRun, bump: () => quietRun("UPDATE meta SET v=v+1 WHERE k='version'"), now, mode: reader.mode, say, sayAdmin, need, str });
 
   /** Section 14: what it knows, what it doesn't, and the best options. */
-  function raise(kind, { opp = null, subject = null, title, knows, unknown, options }) {
-    const r = run('INSERT INTO approvals (kind,opportunity_id,subject,title,knows,unknown,options,created_at) VALUES (?,?,?,?,?,?,?,?)',
-      kind, opp, subject, title, knows, unknown, JSON.stringify(options), now());
-    sayAdmin(`Your decision is needed: ${title}\nWhat I know: ${knows}\nWhat I don't know: ${unknown}`, { opp, actions: [{ type: 'approval', id: Number(r.lastInsertRowid), label: 'Review and decide' }] });
+  function raise(kind, { opp = null, subject = null, title, knows, unknown, plan = null, options }) {
+    const r = run('INSERT INTO approvals (kind,opportunity_id,subject,title,knows,unknown,plan,options,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      kind, opp, subject, title, knows, unknown, plan, JSON.stringify(options), now());
+    sayAdmin(`Your ${plan ? 'approval' : 'decision'} is needed: ${title}\nWhat I know: ${knows}${plan ? `\nMy plan: ${plan}` : ''}\nWhat I don\'t know: ${unknown}`, { opp, actions: [{ type: 'approval', id: Number(r.lastInsertRowid), label: 'Review and decide' }] });
     return Number(r.lastInsertRowid);
   }
 
@@ -294,6 +294,37 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return spots;
   }
 
+  // ---------- the agent's own plan, when no hunger spot clearly fits ----------
+  const planName = (p) => (p.ids.length > 1 ? `split it between ${p.names.join(' and ')}` : `send it to ${p.names[0]}`);
+  const shares = (p) => { const a = Math.round((p.each[0] / p.people) * 100); return `about ${a}% to ${p.names[0]} and ${100 - a}% to ${p.names[1]}`; };
+  const optionFor = (p) => `${p.ids.length > 1 ? `Split between ${p.names.join(' and ')}` : p.names[0]}: ${p.people} people, ratio ${p.ratio}${p.km === null ? ', distance not on record' : `, ${p.ids.length > 1 ? 'up to ' : ''}${p.km} km away`}`;
+  /** Why this plan, and what is still wrong with it. */
+  function planReason(p, food) {
+    const share = p.ids.length > 1 ? ` Give ${shares(p)}.` : '';
+    if (p.band === 'fits') return `${p.ids.length > 1 ? 'Together they feed' : 'It feeds'} ${p.people} people, so food for ${food} is a good match (ratio ${p.ratio}).${share}`;
+    if (p.ratio < 1) return `Nothing Approved is a good match. This comes closest, but the food reaches only about ${Math.floor(food)} of ${p.people} people (ratio ${p.ratio}).${share}`;
+    const waiting = all("SELECT name,people FROM hunger_spots WHERE status IN ('Requested','Pending','In-Progress') ORDER BY people DESC LIMIT 2");
+    return `Nothing Approved is a good match. This comes closest, with ${p.people} people (ratio ${p.ratio}), but food for about ${Math.round((food - p.people) * 10) / 10} more people would be left over.${share}${waiting.length ? ` Not yet approved, so I can't use them: ${waiting.map((s) => `${s.name} (${s.people} people)`).join(', ')}.` : ''}`;
+  }
+  /** The plan first, then up to two single places the admin can choose instead. */
+  const planOptions = (best, plans) => [{ label: `Approve my plan: ${planName(best)}`, effect: { type: 'spots', ids: best.ids } },
+    ...plans.filter((p) => p !== best && p.ids.length === 1).slice(0, 2).map((p) => ({ label: optionFor(p), effect: { type: 'spots', ids: p.ids } }))];
+
+  /** After a very different pickup: is the hunger spot still right for what was really collected? */
+  function replan(o, food) {
+    const v = one('SELECT * FROM vehicles WHERE id=?', o.vehicle_id);
+    const plans = rankPlans(food, spotsFrom(o.donor_pincode)).map((p) => {
+      const stops = p.ids.map((s) => one('SELECT * FROM hunger_spots WHERE id=?', s));
+      const first = kmFrom(v, stops[0]) ?? km(o.donor_pincode, stops[0].pincode), next = stops[1] ? km(stops[0].pincode, stops[1].pincode) : 0;
+      const arrive = first === null || next === null ? null : Math.round(now() + travel(first + next));
+      return { ...p, arrive, late: arrive !== null && arrive > o.safe_until };
+    });
+    const now_ = [o.hungerspot_id, o.second_spot_id].filter(Boolean).sort().join();
+    const current = plans.find((p) => [...p.ids].sort().join() === now_);
+    if (current?.band === 'fits' && !current.late) return { plans, current, best: current };
+    return { plans, current, best: plans.find((p) => !p.late) || current || plans[0] };
+  }
+
   function assignSpot(id) {
     const o = getOpp(id);
     const food = available(JSON.parse(o.estimated_count));
@@ -304,11 +335,13 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       return assignVehicle(id);
     }
     const why = m.first ? `The nearest Approved hunger spot, ${m.first.name}, needs food for ${m.first.people} people (ratio ${m.first.ratio}).` : 'No Approved hunger spot is on record.';
+    const best = m.options[0];
     raise('match', {
-      opp: id, title: `choose a hunger spot for ${id}`,
+      opp: id, title: best ? `approve where ${id} goes` : `choose a hunger spot for ${id}`,
       knows: `${o.donor_name} has food for about ${food} people. ${why}`,
-      unknown: m.noFit ? 'Which hunger spot to use: none of the Approved ones fits this amount.' : 'Whether you agree to send it somewhere that fits better.',
-      options: [...m.options.map((x) => ({ label: x.label, effect: { type: 'spots', ids: x.ids } })), { label: "Don't place it for now", effect: { type: 'leave' } }],
+      plan: best && `${planName(best)[0].toUpperCase()}${planName(best).slice(1)}. ${planReason(best, food)}`,
+      unknown: best ? 'Whether you agree. Nothing moves until you approve.' : 'Which hunger spot to use: none is Approved.',
+      options: [...(best ? planOptions(best, m.options) : []), { label: "Don't place it for now", effect: { type: 'leave' } }],
     });
     say('donor', o.donor_id, `${id}: I've asked the NGO admin to confirm where this food should go. I'll tell you as soon as it's decided.`, { opp: id });
   }
@@ -414,6 +447,12 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     say('donor', o.donor_id, `${id}: I've asked the NGO admin to confirm a vehicle. I'll tell you as soon as one is assigned.`, { opp: id });
   }
 
+  /** For two drops: how much goes where. */
+  function splitText(o) {
+    const two = [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,people FROM hunger_spots WHERE id=?', s));
+    return two.length > 1 ? ` Give ${shares({ names: two.map((s) => s.name), each: two.map((s) => s.people), people: two[0].people + two[1].people })}.` : '';
+  }
+
   // ---------- step 7: confirmations ----------
   function giveVehicle(id, vehicleId, planned = null) {
     const v = one('SELECT * FROM vehicles WHERE id=?', vehicleId);
@@ -432,7 +471,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     sayAll(o, {
       admin: `${id}: ${v.vehicle_number} (${v.driver}) will collect ${what} from ${o.donor_name} (${when}) and deliver to ${o.spot_name}.${p.live ? ` By live location it is about ${p.km} km from the pickup point.` : ''}`,
       donor: `${id}: ${v.driver} will collect your food in ${v.vehicle_number}, ${when}. It is going to ${o.spot_name}.`,
-      driver: `New pickup ${id}: collect ${what} from ${o.donor_name}, ${o.pickup_location} (${when}). Deliver to ${o.spot_name} before ${time(o.safe_until)}. Please accept within ${rules.ack_minutes} minutes.`,
+      driver: `New pickup ${id}: collect ${what} from ${o.donor_name}, ${o.pickup_location} (${when}). Deliver to ${o.spot_name} before ${time(o.safe_until)}.${splitText(o)} Please accept within ${rules.ack_minutes} minutes.`,
     });
   }
 
@@ -503,14 +542,20 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       const fresh = getOpp(o.id);
       const diff = mismatchPercent(estimated, items);
       if (diff > rules.mismatch_percent) {
-        const m = matchSpot(available(items), spotsFrom(o.donor_pincode), rules.nearby_km);
-        const others = (m.action === 'proceed' ? [m.spots] : m.options.map((x) => x.ids)).filter((ids) => ids[0] !== o.hungerspot_id).slice(0, 1);
+        const food = available(items), unmeasured = items.filter((i) => i.quantity > 0 && !isWeight(i.unit) && !i.servings).map((i) => i.food_item);
+        const { plans, current, best } = food > 0 ? replan(fresh, food) : { plans: [] };
+        const stay = !best || best === current, stop = (p) => (p?.arrive ? ` Estimated delivery ${time(p.arrive)}${p.late ? ', which is after the safe until time' : ''}.` : '');
+        setOpp(o.id, { people_fed_estimated: Math.min(Math.floor(food), fresh.spot_people) });
+        const keep = { label: `${stay ? 'Approve my plan: continue' : 'Continue'} to ${fresh.spot_name}`, effect: { type: 'continue' } };
         raise('mismatch', {
           opp: o.id, title: `quantities differ by ${diff}% on ${o.id}`,
-          knows: `The donor estimated ${itemText(estimated)}. The driver collected ${itemText(items)}. It is going to ${fresh.spot_name} (${fresh.spot_people} people).`,
-          unknown: 'Why the amounts differ, and whether to keep the same hunger spot.',
-          options: [{ label: `Continue to ${fresh.spot_name}`, effect: { type: 'continue' } },
-            ...others.map((ids) => ({ label: `Send it to ${ids.map((i) => one('SELECT name FROM hunger_spots WHERE id=?', i).name).join(' and ')} instead`, effect: { type: 'spots', ids } })),
+          knows: `The donor estimated ${itemText(estimated)}. The driver collected ${itemText(items)}. It is going to ${fresh.spot_name} (${fresh.spot_people} people).${food > 0 ? ` The new amount feeds about ${food} people, ratio ${Math.round((food / fresh.spot_people) * 100) / 100} there.` : ''}`,
+          plan: !best ? `Keep ${fresh.spot_name}. I could not work out how many people this food feeds.`
+            : stay ? `Keep ${fresh.spot_name}. ${planReason(best, food)}${stop(best)}`
+              : `Change the hunger spot: ${planName(best)}. ${planReason(best, food)}${stop(best)}`,
+          unknown: `Why the amounts differ.${unmeasured.length ? ` I left out ${unmeasured.join(' and ')}, because I don't know how many people it feeds.` : ''}`,
+          options: [...(stay ? [keep] : [...planOptions(best, []), keep]),
+            ...plans.filter((p) => p !== best && p !== current && p.ids.length === 1 && !p.late).slice(0, 1).map((p) => ({ label: `${optionFor(p)}`, effect: { type: 'spots', ids: p.ids } })),
             { label: "Don't deliver this food", effect: { type: 'block' } }],
         });
       }
@@ -636,7 +681,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       if (e.type === 'spots') {
         setSpots(o, e.ids);
         if (o.status === 'Requested') assignVehicle(o.id);
-        else { retime(o.id); const n = getOpp(o.id); sayAll(o, { donor: `${o.id}: your food is now going to ${n.spot_name}.`, driver: `${o.id}: deliver to ${n.spot_name} instead. The new address is on your job.` }); }
+        else { retime(o.id); const n = getOpp(o.id); sayAll(o, { donor: `${o.id}: your food is now going to ${n.spot_name}.`, driver: `${o.id}: deliver to ${n.spot_name} instead. The new address is on your job.${splitText(n)}` }); }
       } else if (e.type === 'vehicle') giveVehicle(o.id, e.id);
       else if (e.type === 'retry-vehicle') assignVehicle(o.id);
       else if (e.type === 'block') { setOpp(o.id, { blocked: 1 }); say('driver', o.vehicle_id ?? 0, `${o.id}: the NGO admin says not to deliver this food. Please contact the admin.`, { opp: o.id }); }

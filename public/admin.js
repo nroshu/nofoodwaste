@@ -90,7 +90,7 @@ const views = {
     const cards = [
       ...open.map((a) => {
         const other = h('select', { 'aria-label': 'Another hunger spot' }, h('option', { value: '' }, 'Another hunger spot'), approved.map((x) => h('option', { value: x.id }, `${x.name}, ${x.people} people`)));
-        return h('section', { class: 'card' }, h('h3', {}, a.title[0].toUpperCase() + a.title.slice(1)), facts([['What the agent knows', a.knows], ['What it does not know', a.unknown]]),
+        return h('section', { class: 'card' }, h('h3', {}, a.title[0].toUpperCase() + a.title.slice(1)), facts([['What the agent knows', a.knows], a.plan && ["The agent's plan", a.plan], ['What it does not know', a.unknown]]),
           h('div', { class: 'row' }, a.options.map((label, i) => h('button', { class: i ? '' : 'primary', onclick: () => t.tryAct('decide', { id: a.id, option: i }) }, label))),
           ['match', 'mismatch'].includes(a.kind) && h('div', { class: 'row' }, h('div', { class: 'grow' }, other), h('button', { onclick: () => other.value && t.tryAct('decide', { id: a.id, spot_id: other.value }) }, 'Use this one')));
       }),

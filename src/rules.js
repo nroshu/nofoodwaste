@@ -23,7 +23,7 @@ export function band(ratio) {
 
 /**
  * Pick a hunger spot. `spots` must already be limited to Approved ones and carry `km` (0 = same pincode, null = unknown).
- * Returns { action: 'proceed'|'ask', spots: [ids], notify, options: [{ids,label}], ranked }.
+ * Returns { action: 'proceed'|'ask', spots: [ids], notify, options: [plans from rankPlans, best first], ranked }.
  */
 export function matchSpot(food, spots, nearbyKm) {
   const ranked = spots
@@ -44,23 +44,25 @@ export function matchSpot(food, spots, nearbyKm) {
   }
   if (first.band === 'short') return proceed(first, `The food is short for ${first.name} (ratio ${first.ratio}).`);
 
-  // 3 or more, or 0.5 or less: find a better one, and the admin decides before anything moves.
-  const acceptable = ranked.filter((s) => s.band === 'fits').concat(ranked.filter((s) => s.band === 'too-much' || s.band === 'short'));
-  const noFit = acceptable.length === 0;
-  const picks = (noFit ? [...ranked].sort((a, b) => Math.abs(Math.log(a.ratio)) - Math.abs(Math.log(b.ratio))) : acceptable).slice(0, 2);
-  if (picks.length < 2 && !picks.includes(first)) picks.push(first);
-  const options = picks.map((s) => ({ ids: [s.id], label: `${s.name}: ${s.people} people, ratio ${s.ratio}${s.km === null ? ', distance not on record' : `, ${s.km} km away`}` }));
+  // 3 or more, or 0.5 or less: the agent works out a plan, and the admin approves it before anything moves.
+  const plans = rankPlans(food, spots);
+  return { action: 'ask', noFit: !ranked.some((s) => ['fits', 'too-much', 'short'].includes(s.band)), options: plans, ranked, first };
+}
 
-  if (!ranked.some((s) => s.band === 'fits')) {
-    let best = null;
-    for (let i = 0; i < ranked.length; i++) for (let j = i + 1; j < ranked.length; j++) {
-      const people = ranked[i].people + ranked[j].people;
-      const ratio = round(food / people);
-      if (band(food / people) === 'fits' && (!best || Math.abs(1 - ratio) < Math.abs(1 - best.ratio))) best = { pair: [ranked[i], ranked[j]], people, ratio };
-    }
-    if (best) options.push({ ids: best.pair.map((s) => s.id), label: `Split between ${best.pair[0].name} and ${best.pair[1].name}: ${best.people} people, ratio ${best.ratio}` });
-  }
-  return { action: 'ask', noFit, options, ranked, first };
+/**
+ * Every single hunger spot and every pair, best plan first: the nearest one that fits, then the pair that fits best, then whatever comes closest.
+ * Each plan is { ids, names, people, ratio, band, km } (km null = not on record).
+ */
+export function rankPlans(food, spots) {
+  const make = (list) => {
+    const people = list.reduce((t, s) => t + s.people, 0);
+    return { ids: list.map((s) => s.id), names: list.map((s) => s.name), each: list.map((s) => s.people), people, ratio: round(food / people), band: band(food / people), km: list.some((s) => s.km === null) ? null : Math.max(...list.map((s) => s.km)) };
+  };
+  const plans = spots.map((s) => make([s]));
+  for (let i = 0; i < spots.length; i++) for (let j = i + 1; j < spots.length; j++) plans.push(make([spots[i], spots[j]].sort((a, b) => (a.km ?? 1e9) - (b.km ?? 1e9))));
+  const group = (p) => (p.band !== 'fits' ? 2 : p.ids.length - 1);
+  const off = (p) => Math.abs(Math.log(food / p.people)), far = (p) => p.km ?? 1e9;
+  return plans.sort((a, b) => group(a) - group(b) || (group(a) ? off(a) - off(b) || far(a) - far(b) : far(a) - far(b) || off(a) - off(b)));
 }
 
 /** Largest gap between what the donor estimated and what the driver found, in percent. */

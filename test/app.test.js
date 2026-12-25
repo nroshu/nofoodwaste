@@ -14,7 +14,7 @@ import { createAgent } from '../src/agent.js';
 import { createApp } from '../src/app.js';
 import { linkPosition, roadKm } from '../src/geo.js';
 import { spokenText } from '../public/speech.js';
-import { band, matchSpot, mismatchPercent } from '../src/rules.js';
+import { band, matchSpot, mismatchPercent, rankPlans } from '../src/rules.js';
 
 const config = JSON.parse(readFileSync(new URL('../config.json', import.meta.url)));
 const PHOTO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -844,14 +844,103 @@ test('hunger spot: ratio of 3 or more waits for the admin, who can split it', as
   const a = s.approvals[0];
   assert.equal(a.kind, 'match');
   assert.equal(s.opportunities[0].vehicle_number, null, 'nothing moves before approval');
-  const split = a.options.findIndex((x) => x.startsWith('Split'));
-  assert.ok(split >= 0);
-  assert.equal((await w.admin('decide', { id: a.id, option: split })).code, 200);
+  assert.match(a.options[0], /^Approve my plan: split it between Kondapur Labour Camp and Ameerpet|^Approve my plan: split it between Ameerpet Community Point and Kondapur/);
+  assert.match(a.plan, /Together they feed 95 people, so food for 100 is a good match \(ratio 1.05\)\. Give about \d+% to /);
+  assert.equal((await w.admin('decide', { id: a.id, option: 0 })).code, 200);
   const o = await w.opp('OPP0001');
   assert.match(o.spot_name, / and /);
   assert.ok(o.vehicle_number);
   assert.equal((await w.admin('decide', { id: a.id, option: 0 })).code, 400);
   assert.match((await w.admin('spot-status', { id: 'HSP5', status: 'Approved' })).error, /In-Progress first/);
+  w.close();
+});
+
+test('the best plan: nearest fit, then a pair that fits, then the closest', () => {
+  const s = (id, people, km) => ({ id, name: id, people, km });
+  const first = (food, ...spots) => rankPlans(food, spots)[0];
+  assert.deepEqual(first(60, s('a', 25, 0), s('b', 60, 9), s('c', 55, 4)).ids, ['c']);
+  assert.deepEqual(first(100, s('a', 25, 0), s('b', 60, 9), s('c', 35, 4)).ids, ['c', 'b']);
+  assert.deepEqual(first(5, s('a', 25, 0), s('b', 60, 9)).ids, ['a']);
+  assert.deepEqual(first(900, s('a', 25, 0), s('b', 60, null), s('c', 35, 4)).ids, ['c', 'b']);
+  assert.deepEqual(rankPlans(30, []), []);
+});
+
+test('no hunger spot fits: the agent plans anyway, says what is wrong with it, and waits for approval', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(500));
+  await d('request', { ...food(5), items: [{ food_item: 'Dal', quantity: 5, unit: 'KG' }] });
+  const { approvals, opportunities, messages } = await w.admin('state');
+  const [small, big] = approvals;
+  assert.match(big.plan, /^Split it between .*Nothing Approved is a good match.*95 people \(ratio 5\.26\), but food for about 405 more people would be left over.*Not yet approved, so I can't use them: Secunderabad Railway Area \(80 people\), Kukatpally Shelter Point \(50 people\)\.$/);
+  assert.match(small.plan, /^Send it to Jubilee Hills Community Point\. .*reaches only about 5 of 25 people/);
+  assert.ok(messages.some((m) => m.text.startsWith('Your approval is needed: approve where OPP0001 goes') && m.text.includes('My plan: Split it')));
+  assert.ok(opportunities.every((o) => !o.vehicle_number && !o.spot_name), 'nothing moves before approval');
+  await w.admin('decide', { id: small.id, option: small.options.length - 1 });
+  assert.equal((await w.opp('OPP0002')).vehicle_number, null, 'the admin can say no');
+  await w.admin('decide', { id: big.id, option: 0 });
+  const o = await w.opp('OPP0001');
+  assert.ok(o.vehicle_number);
+  const v = await w.driverOf(o);
+  assert.match((await v('state')).messages.find((m) => m.text.startsWith('New pickup')).text, /Give about \d+% to .* and \d+% to /);
+  w.close();
+});
+
+/** Estimated 30 kg for Jubilee Hills (25 people). The driver collects something else. */
+async function collected(quantity, { safe = 6 * H, before } = {}) {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(30, { safe_until: NOON + safe }));
+  const o = await w.opp('OPP0001');
+  assert.equal(o.spot_name, 'Jubilee Hills Community Point');
+  const v = await w.driverOf(o);
+  before?.(w);
+  await v('pickup', { id: o.id, items: [{ ...o.estimated[0], quantity }], checklist: GOOD, photos: [PHOTO] });
+  const a = (await w.admin('state')).approvals.find((x) => x.kind === 'mismatch');
+  return { w, d, v, o, a };
+}
+
+test('far more food than estimated: the agent works out a different hunger spot, and the driver waits', async () => {
+  const { w, d, v, o, a } = await collected(60);
+  assert.match(a.knows, /The new amount feeds about 60 people, ratio 2\.4 there/);
+  assert.match(a.plan, /^Change the hunger spot: send it to Kondapur Labour Camp\. It feeds 60 people, so food for 60 is a good match \(ratio 1\)\. Estimated delivery /);
+  assert.equal(a.options[0], 'Approve my plan: send it to Kondapur Labour Camp');
+  assert.equal(a.options[1], 'Continue to Jubilee Hills Community Point');
+  assert.equal((await w.opp(o.id)).spot_name, 'Jubilee Hills Community Point', 'not changed before approval');
+  assert.equal((await v('deliver', { id: o.id, photos: [PHOTO] })).code, 400);
+  await w.admin('decide', { id: a.id, option: 0 });
+  assert.equal((await w.opp(o.id)).spot_name, 'Kondapur Labour Camp');
+  assert.ok((await v('state')).messages.some((m) => m.text.includes('deliver to Kondapur Labour Camp instead')));
+  assert.ok((await d('state')).messages.some((m) => m.text.includes('now going to Kondapur Labour Camp')));
+  assert.equal((await v('deliver', { id: o.id, photos: [PHOTO] })).code, 200);
+  w.close();
+});
+
+test('a different amount that still suits the hunger spot: the agent plans to keep it', async () => {
+  const { w, v, o, a } = await collected(20);
+  assert.match(a.plan, /^Keep Jubilee Hills Community Point\. It feeds 25 people, so food for 20 is a good match/);
+  assert.equal(a.options[0], 'Approve my plan: continue to Jubilee Hills Community Point');
+  await w.admin('decide', { id: a.id, option: 0 });
+  assert.equal((await v('deliver', { id: o.id, photos: [PHOTO] })).code, 200);
+  w.close();
+});
+
+test('the new plan never picks a place the food cannot reach in time', async () => {
+  const { w, a } = await collected(60, { safe: 3 * H, before: (x) => { x.clock.t = NOON + 3 * H - 5 * 60e3; } });
+  assert.match(a.plan, /^Keep Jubilee Hills Community Point\./);
+  assert.ok(!a.options.some((x) => x.includes('Kondapur')));
+  w.close();
+});
+
+test('an amount nobody can count: the agent keeps the hunger spot and says so', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(30));
+  const o = await w.opp('OPP0001'), v = await w.driverOf(o);
+  await v('pickup', { id: o.id, items: [{ food_item: 'Samosa', quantity: 40, unit: 'Pieces' }], checklist: GOOD, photos: [PHOTO] });
+  const a = (await w.admin('state')).approvals.find((x) => x.kind === 'mismatch');
+  assert.match(a.plan, /^Keep Jubilee Hills Community Point\. I could not work out/);
+  assert.match(a.unknown, /I left out Samosa/);
   w.close();
 });
 

@@ -108,6 +108,11 @@ export function initDb(db, { records, adminPassword }) {
       db.exec('ALTER TABLE opportunities ADD COLUMN drop_eta INTEGER');
       db.prepare("INSERT INTO meta VALUES ('live_location','1')").run();
     }
+    // The agent's own plan, for the admin to approve.
+    if (!db.prepare("SELECT 1 FROM meta WHERE k='approval_plan'").get()) {
+      db.exec('ALTER TABLE approvals ADD COLUMN plan TEXT');
+      db.prepare("INSERT INTO meta VALUES ('approval_plan','1')").run();
+    }
   });
 }
 

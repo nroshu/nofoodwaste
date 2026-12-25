@@ -163,12 +163,12 @@ The agent follows fixed rules, and asks the NGO admin when a rule says a person 
 | Situation | What happens |
 | --- | --- |
 | Choosing a hunger spot | The nearest approved one that suits the amount, counting 1 kg as food for 1 person |
-| Far too much or too little food for the nearest hunger spot | The NGO admin chooses |
+| Far too much or too little food for the nearest hunger spot | The agent plans another place, or a split between two, even if nothing fits well. The NGO admin approves it or chooses another |
 | Choosing a vehicle | The nearest free vehicle that can deliver before the safe time |
 | No vehicle location is known | A random free vehicle that can deliver in time |
 | No free vehicle can deliver in time | The NGO admin chooses |
 | Driver does not accept in 15 minutes | The NGO admin is asked what to do |
-| Collected amount differs from the estimate by more than 25% | Delivery waits for the NGO admin |
+| Collected amount differs from the estimate by more than 25% | The agent works out the best hunger spot again for the real amount, and plans to keep or change it. Delivery waits until the NGO admin approves |
 | A food check answer is “no” or “unsure” | Delivery waits for the NGO admin |
 | Food passes its safe time before delivery | Delivery stops until the NGO admin decides |
 
