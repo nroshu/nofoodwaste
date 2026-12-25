@@ -8,6 +8,7 @@ import { createClock } from '../src/clock.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { fakeClaude } from './fake-claude.js';
 import { createReader, readWithPatterns } from '../src/reader.js';
+import { mergeCount } from '../src/count.js';
 import { createAgent } from '../src/agent.js';
 import { createApp } from '../src/app.js';
 import { band, matchSpot, mismatchPercent } from '../src/rules.js';
@@ -228,8 +229,72 @@ test('donors and drivers can ask about their own current and past opportunities 
   assert.doesNotMatch(await has(d3, 'phone number of the driver', /Driver phone: Not on record/), /77777/);
   const intent = (role, text) => readWithPatterns({ role, text, now: NOON }).intent;
   for (const [r, t, i] of [['donor', '20 kg rice, ready by 3 pm, safe until 8 pm', 'request'], ['donor', 'can you pick up 20 kg rice?', 'request'], ['donor', 'we have surplus food', 'request'], ['donor', 'how do I donate food?', 'help'], ['donor', 'yes', 'yes'], ['donor', 'status', 'status'],
-    ['driver', 'my pickup is done', 'pickup'], ['driver', 'completed pickup', 'pickup'], ['driver', 'picked up 26 kg dal', 'pickup'], ['driver', 'delivered', 'deliver'], ['driver', 'OPP0001 delivered', 'deliver'], ['driver', 'ok, on my way', 'ack'], ['driver', 'status', 'status']]) assert.equal(intent(r, t), i, t);
+    ['driver', 'my pickup is done', 'pickup'], ['driver', 'completed pickup', 'pickup'], ['driver', 'picked up 26 kg dal', 'pickup'], ['driver', 'delivered', 'deliver'], ['driver', 'OPP0001 delivered', 'deliver'], ['driver', 'ok, on my way', 'ack'], ['driver', 'yes', 'yes'], ['driver', 'does it match the estimate?', 'compare'], ['driver', 'what did the donor estimate?', 'compare'], ['driver', 'status', 'status']]) assert.equal(intent(r, t), i, t);
   w.close();
+});
+
+test('driver counts the collected food by chat and compares it with the estimate', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  const two = [{ food_item: 'Jeera rice', quantity: 30, unit: 'KG' }, { food_item: 'Dal', quantity: 10, unit: 'KG' }];
+  assert.equal((await d('request', { ...food(0), items: two })).code, 200);
+  const o = await w.opp('OPP0001');
+  const v = await w.driverOf(o);
+  const ask = async (text) => { assert.equal((await v('chat', { text })).code, 200, text); return (await v('state')).messages.at(-1); };
+  const has = async (q, ...res) => { const m = await ask(q); for (const re of res) assert.match(m.text, re, q); return m; };
+  const count = async () => (await v('state')).jobs[0].counted;
+
+  await has('what did the donor estimate?', /30 kg Jeera rice, 10 kg Dal/);
+  await has('I picked up the food', /How much did you collect/);
+  await has('20', /How much did you collect/);
+  await has('8 kg', /Which food is the 8 kg: Jeera rice or Dal\?/);
+  await has('27 kg rice', /Jeera rice: 27 kg collected, 30 kg estimated \(3 kg less, 10%\)/, /How much Dal/);
+  await has('yes', /How much Dal/);
+  assert.equal((await count()).confirmed, false, 'not confirmed while a food is not counted');
+  await has('dal missing', /Dal: none collected, 10 kg estimated/, /more than 25% different/, /Is this right\?/);
+  await has('no', /What is the right amount/);
+  await has('dal same', /Dal: 10 kg collected, as estimated/, /Is this right\?/);
+  assert.equal((await count()).confirmed, false);
+  const done = await has('yes', /^Quantities confirmed for OPP0001: 27 kg Jeera rice, 10 kg Dal\./, /food check and add a photo/);
+  assert.deepEqual(done.actions.map((a) => [a.type, a.items.length]), [['pickup', 2]]);
+  assert.deepEqual(await count(), { items: [{ food_item: 'Jeera rice', quantity: 27, unit: 'KG' }, { food_item: 'Dal', quantity: 10, unit: 'KG' }], confirmed: true });
+  await has('add 5 kg curd', /curd: 5 kg collected, not in the estimate/);
+  await has('same as estimated', /curd/);
+  await has('0 kg curd', /^Quantities confirmed/);
+
+  // The chat never skips the food check and the photo, and nothing moves before them.
+  assert.equal((await w.opp('OPP0001')).status, 'Requested');
+  const items = [{ food_item: 'Jeera rice', quantity: 20, unit: 'KG' }, two[1]];
+  await has('20 kg rice, rest same', /33%/, /NGO admin to decide/);
+  await has('yes', /Quantities confirmed/);
+  assert.equal((await v('pickup', { id: o.id, items, checklist: GOOD, photos: [] })).code, 400);
+  assert.equal((await v('pickup', { id: o.id, items, checklist: GOOD, photos: [PHOTO] })).held, true);
+  assert.equal(w.db.prepare('SELECT count(*) n FROM counts').get().n, 0);
+  await has('does it match the estimate?', /Jeera rice: 20 kg collected, 30 kg estimated \(10 kg less, 33%\)/);
+  await has('picked up 25 kg rice', /already picked up: 20 kg Jeera rice, 10 kg Dal/);
+  await has('does OPP0999 match the estimate?', /can't find that among your jobs/);
+
+  // Another driver sees neither the estimate nor the count.
+  const other = await w.driverOf((await w.admin('state')).vehicles.find((x) => x.vehicle_number !== o.vehicle_number));
+  await other('chat', { text: 'does OPP0001 match the estimate?' });
+  assert.match((await other('state')).messages.at(-1).text, /^I can't find that among your jobs/);
+  w.close();
+});
+
+test('reading what the driver collected', () => {
+  const foods = [{ food_item: 'Jeera rice', quantity: 30, unit: 'KG' }, { food_item: 'Dal', quantity: 10, unit: 'KG' }];
+  const read = (text, asked = null, list = foods) => { const p = readWithPatterns({ role: 'driver', text, now: NOON, counting: { foods: list, asked } }); return [p.intent, ...p.items.map((i) => `${i.food_item} ${i.quantity} ${i.unit}`)].join(', '); };
+  for (const [text, want, asked] of [
+    ['picked up 28 kg rice and 9.5 kg dal', 'pickup, Jeera rice 28 KG, Dal 9.5 KG'], ['jeera rice 28 kg dal 9 kg', 'pickup, Jeera rice 28 KG, Dal 9 KG'],
+    ['rice 25 kg, rest same', 'pickup, Jeera rice 25 KG, Dal 10 KG'], ['20 kg instead of 30 kg jeera rice, dal is the same', 'pickup, Jeera rice 20 KG, Dal 10 KG'],
+    ['I got 30 kg rice but no dal', 'pickup, Jeera rice 30 KG, Dal 0 KG'], ['rice missing', 'pickup, Jeera rice 0 KG'], ['everything matches the estimate', 'pickup, Jeera rice 30 KG, Dal 10 KG'],
+    ['only 18 kg', 'pickup, food 18 KG'], ["it's not the same", 'pickup'], ['rice was less', 'pickup'], ['change dal to 8 kg', 'pickup, Dal 8 KG', 'confirm'], ['yes, but dal was 8 kg', 'pickup, Dal 8 KG', 'confirm'],
+    ['ok', 'yes', 'confirm'], ['ok, on my way', 'ack', 'confirm'], ['yes', 'yes'], ['no', 'no', 'confirm'], ['delivered', 'deliver', 'confirm'], ['where do I deliver?', 'query', 'amounts'],
+  ]) assert.equal(read(text, asked), want, text);
+  // "rice" could be either of two foods, so "rest same" must not fill them in.
+  const both = [...foods, { food_item: 'Plain rice', quantity: 5, unit: 'KG' }];
+  assert.equal(read('rice 25 kg, rest same', null, both), 'pickup, rice 25 KG');
+  assert.deepEqual(mergeCount(both, [], [{ food_item: 'rice', quantity: 25, unit: 'KG' }]), { items: [], unclear: [{ food_item: 'rice', quantity: 25, unit: 'KG', among: ['Jeera rice', 'Plain rice'] }] });
 });
 
 test('with Claude connected, donors and drivers still see only their own', async (t) => {
@@ -243,6 +308,8 @@ test('with Claude connected, donors and drivers still see only their own', async
   const ask = async (who, text) => { await who('chat', { text }); return (await who('state')).messages.at(-1).text; };
   assert.match(await ask(d3, 'who is collecting my food?'), /^OPP0001\nDriver: /);
   assert.match(await ask(v, 'where do I deliver?'), /Delivery address: /);
+  assert.match(await ask(v, 'only 27 kg'), /27 kg collected, 30 kg estimated \(3 kg less, 10%\)\nIs this right\?/);
+  assert.match(await ask(v, 'yes'), /^Quantities confirmed/);
   for (const who of [d3, v]) for (const q of ['OPP0002', 'show all requests', 'requests for Shilpakala Vedika']) assert.doesNotMatch(await ask(who, q), /Noodles|Shilpakala|OPP0002/);
   for (const { body } of fake.seen) assert.ok(JSON.stringify(body.output_config.format.schema).split('anyOf').length - 1 <= 16);
   w.close();

@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, user_id TEXT, sender TEXT, text TEXT,
   opportunity_id TEXT, photos TEXT, actions TEXT, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS drafts (donor_id TEXT PRIMARY KEY, data TEXT, asked_at INTEGER, escalated INTEGER DEFAULT 0, duplicate_of TEXT);
+CREATE TABLE IF NOT EXISTS counts (opportunity_id TEXT PRIMARY KEY, vehicle_id INTEGER, items TEXT NOT NULL, confirmed INTEGER DEFAULT 0, updated_at INTEGER);
 CREATE TABLE IF NOT EXISTS usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT, persona TEXT, user_id TEXT, opportunity_id TEXT, pending INTEGER DEFAULT 0,
   mode TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, created_at INTEGER);

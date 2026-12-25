@@ -2,11 +2,12 @@
 // With ANTHROPIC_API_KEY set, Claude reads the message. Without it, simple text patterns do.
 
 import { createClock } from './clock.js';
+import { readCount, asksToCompare, UNNAMED } from './count.js';
 import { readQuestion, readOwnQuestion, OWN, ASKING, TABLES, FIELD_NAMES, OPS } from './lookup.js';
 
 export const INTENTS = {
   donor: ['request', 'status', 'query', 'yes', 'no', 'help', 'other'],
-  driver: ['ack', 'pickup', 'deliver', 'status', 'query', 'help', 'other'],
+  driver: ['ack', 'pickup', 'compare', 'yes', 'no', 'deliver', 'status', 'query', 'help', 'other'],
   admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'query', 'add_donor', 'add_spot', 'add_vehicle', 'answer', 'skip', 'change', 'yes', 'cancel', 'help', 'other'],
 };
 
@@ -131,8 +132,8 @@ function readAnswer(t, asked) {
   return { intent: 'answer', place: readField(asked, t) };
 }
 
-/** adding: what the agent is waiting for when the admin is adding a record, as { asked }. */
-export function readWithPatterns({ role, text, now, clock = createClock(), adding = null }) {
+/** adding: what the agent is waiting for when the admin is adding a record, as { asked }. counting: the driver's pickup, as { foods, asked }. */
+export function readWithPatterns({ role, text, now, clock = createClock(), adding = null, counting = null }) {
   const out = { ...EMPTY, intent: 'other', items: [] };
   const t = text.trim();
   const has = (re) => re.test(t);
@@ -175,6 +176,11 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
 
   if (role !== 'admin') {
     if (has(/^\s*what (?:can|do) you do\b/i)) return { ...out, intent: 'help' };
+    if (role === 'driver' && asksToCompare(t)) return { ...out, items: [], intent: 'compare' };
+    if (role === 'driver' && !/\d/.test(t)) {
+      if (has(/^\s*(?:yes|yeah|yep|ok|okay|correct|right|sure|confirm(?:ed)?|(?:that|it)(?:'?s| is) (?:right|correct))\b.{0,30}$/i) && !has(/\b(?:on my way|coming|accept\w*|not|but|wrong|except|missing|no)\b/i)) return { ...out, intent: 'yes' };
+      if (counting?.asked && has(/^\s*(?:no|nope|wrong|not (?:right|correct))\s*[.!]*\s*$/i)) return { ...out, intent: 'no' };
+    }
     const own = readOwnQuestion(t, { role, now, clock, hasFood: out.items.length > 0, detailed: Boolean(out.items.length && (out.ready_by || out.safe_until)) || (role === 'donor' && Boolean(out.ready_by || out.safe_until)) });
     if (own) return { ...EMPTY, items: [], intent: 'query', query: own, opportunity_id: out.opportunity_id };
     if (!out.items.length && has(/^\s*how\s+(?:do|can|should)\s+(?:i|we)\b/i)) return { ...out, intent: 'help' };
@@ -188,8 +194,10 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
     else if (has(/\b(status|where|track|driver|vehicle|update|delivered|my request)\b/i) || opp) out.intent = 'status';
     else if (has(greeting)) out.intent = 'help';
   } else if (role === 'driver') {
+    if (counting) out.items = readCount(t, counting, { unitRe: UNIT_RE, unitOf });
     if (has(/\b(deliver(ed)?|dropped|handed over)\b/i)) out.intent = 'deliver';
-    else if (out.items.length || has(/\b(picked|pickup|pick up|collected)\b/i)) out.intent = 'pickup';
+    else if (counting?.asked && !out.items.length && has(/^\s*(?:it'?s\s+|only\s+)?\d+(?:\.\d+)?\s*[.!]*\s*$/i)) out.intent = 'pickup'; // a number without a unit: ask again
+    else if (out.items.length || has(/\b(picked|pickup|pick up|collected)\b/i) || (counting && has(/\b(?:less|more|short|missing|nothing|not the same|(?:doesn'?t|does not) match|different)\b/i))) out.intent = 'pickup';
     else if (has(/^\s*(ok|okay|yes|accept(ed)?|ack(nowledged?)?|on my way|coming|confirmed?)\b/i)) out.intent = 'ack';
     else if (has(/\b(status|where|address|job|assigned|next|map|location)\b/i)) out.intent = 'status';
     else if (has(greeting)) out.intent = 'help';
@@ -253,7 +261,8 @@ const schemaFor = (role) => (role === 'admin' ? adminSchema : {
 const ownHelp = (role) => ` query = asking for particular details of their own current or past ${OWN[role].many}, or a list, count or total of them. "query" is used only for that intent; otherwise use empty lists, mention null and order "none". fields = the details asked for, empty if none in particular. filters = the conditions stated; value is "" for missing and present; status is Current (not delivered yet), Past (delivered or closed), Requested, In-Progress, Delivered or Closed; dates are YYYY-MM-DD. If they ask about one ${OWN[role].one} without saying which, filter on status Current. mention = an ID or the name of a person or place. order = most for the latest, least for the oldest. Fields: ${Object.entries(OWN[role].fields).map(([k, v]) => `${k} (${v})`).join(', ')}.`;
 const ROLE_HELP = {
   donor: 'request = giving details of surplus food to rescue (including answers that fill in missing details); status = asking about their requests; yes/no = answering whether this is a new batch.' + ownHelp('donor'),
-  driver: 'ack = accepting the assigned job; pickup = food collected; deliver = food handed over; status = asking about the current job in general.' + ownHelp('driver'),
+  driver: `ack = accepting the assigned job; pickup = food collected, or giving or correcting the amounts collected; compare = asking what the donor estimated, or whether the collected food matches it; yes / no = answering whether the amounts the agent showed are right; deliver = food handed over; status = asking about the current job in general.
+For pickup, items = the amounts the driver says were collected. The donor's estimate may be given as already known. Use its food names when the driver means the same food. If the driver says a food is as estimated, copy its estimated quantity and unit; if they say the rest, or everything, is as estimated, do that for each food not yet counted, or for all of them; if they say a food was missing or not given, use quantity 0 and its estimated unit. If they give an amount without saying which food, use the name "${UNNAMED}". Never copy the estimate for a food the driver did not speak about.` + ownHelp('driver'),
   admin: `pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary; query = asking what the records say about donors, hunger spots, drivers and vehicles, opportunities or distances (use status only for the general progress of opportunities); add_donor / add_spot / add_vehicle = starting to add a new donor, hunger spot, or driver with their vehicle. Only while the agent is adding one: answer = giving any of its details, or a corrected detail; skip = they do not have the detail asked for; change = something is wrong but not what the new value is; yes = confirming the summary; cancel = stop adding it. "place" holds the details of the record being added, with the 6-digit pincode kept out of the address; for a driver use vehicle_number, driver (their name), phone, last_pincode and available (true or false, including when they answer yes or no to whether the driver is available); use null for anything not stated.
 "query" is used only for the query intent; otherwise use table "none", empty lists, mention null and order "none". table = the records asked about. fields = the details asked for, empty if none in particular. filters = the conditions stated, each on a field of that table; value is "" for missing and present. mention = the name, ID or vehicle number of a particular record, or for distances the two places. order = most or least for the hunger spots with the most or fewest people, or the latest or oldest opportunity.
 ${Object.entries(TABLES).map(([k, t]) => `${k}: ${Object.keys(t.fields).join(', ')}`).join('\n')}

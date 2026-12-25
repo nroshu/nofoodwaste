@@ -2,6 +2,7 @@
 import { Buffer } from 'node:buffer';
 import { randomInt } from 'node:crypto';
 import { hashPassword, checkPassword, normalizeVehicle, newToken, sha256 } from './auth.js';
+import { mergeCount, compareCount } from './count.js';
 import { answerQuestion, answerOwnQuestion, namesRecord } from './lookup.js';
 import { matchSpot, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
@@ -412,6 +413,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       need(Array.isArray(b.photos) && b.photos.length, 'Add at least one photo of the food.');
       const photos = b.photos.slice(0, 4).map((p) => savePhoto(o, 'pickup', p, o.driver_name));
       setOpp(o.id, { status: 'In-Progress', food_collected: 1, pickedup_at: now(), acked_at: o.acked_at || now(), actual_count: JSON.stringify(items), checklist: JSON.stringify(checklist) });
+      run('DELETE FROM counts WHERE opportunity_id=?', o.id);
       addNote(o, `Food check: ${checklist.type}; cooked ${checklist.time_cooked}; held hot or chilled: ${checklist.held}; covered: ${checklist.covered}; looks and smells normal: ${checklist.normal}.`);
       run("UPDATE approvals SET status='resolved', decision='Food was picked up', decided_at=? WHERE opportunity_id=? AND kind='no-ack' AND status='open'", now(), o.id);
       const note = `${o.id} is In-Progress. ${o.driver_name} picked up ${itemText(items)} at ${time(now())}.`;
@@ -656,7 +658,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   // ---------- chat ----------
   const HELP = {
     donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "driver\'s phone number", "my past requests" or "how much did I donate this month".',
-    driver: 'I can show your current job, record that you accept it, and take the pickup and delivery details with photos. You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday".',
+    driver: 'I can show your current job, record that you accept it, compare the food you collect with the donor\'s estimate, and take the pickup and delivery details with photos. When you collect the food, tell me the amounts, for example "collected 25 kg rice and 10 kg dal", or "same as estimated". You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday".',
     admin: 'I can answer questions about the records, add donors, hunger spots and drivers, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "phone of DN4", "which drivers are free", "add a hunger spot", "add a driver", "what is pending" or "status OPP0001".',
   };
   const OUT_OF_SCOPE = 'I can only help with food rescue, so I can\'t answer that.';
@@ -696,23 +698,83 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return { text: p.intent === 'help' ? HELP.donor : ['yes', 'no'].includes(p.intent) ? 'I have no question waiting for that answer. ' + HELP.donor : OUT_OF_SCOPE };
   }
 
+  // ---------- the driver's count of the collected food ----------
+  const estimateOf = (o) => JSON.parse(o.estimated_count);
+  function countOf(o) {
+    const c = one('SELECT * FROM counts WHERE opportunity_id=? AND vehicle_id=?', o.id, o.vehicle_id);
+    return c && { items: JSON.parse(c.items), confirmed: Boolean(c.confirmed) };
+  }
+  /** What the reader needs to know: the estimate, what is counted, and what the agent is waiting for. */
+  function countingFor(userId) {
+    const o = one("SELECT * FROM opportunities WHERE vehicle_id=? AND status='Requested' ORDER BY n DESC", Number(userId));
+    if (!o) return null;
+    const c = countOf(o);
+    const foods = estimateOf(o).map((e) => ({ food_item: e.food_item, quantity: e.quantity, unit: e.unit, counted: Boolean(c?.items.some((i) => normName(i.food_item) === normName(e.food_item))) }));
+    return { foods, asked: !c || c.confirmed ? null : foods.every((f) => f.counted) ? 'confirm' : 'amounts' };
+  }
+  const finishPickup = (o, items, label = 'Confirm pickup') => [{ type: 'pickup', id: o.id, items, label }];
+  const warnGap = (o, items) => (mismatchPercent(estimateOf(o), items) > rules.mismatch_percent ? `\nThat is more than ${rules.mismatch_percent}% different, so after the pickup I'll ask the NGO admin to decide before you deliver.` : '');
+  const nextStep = (o, items) => ({ opp: o.id, text: `Quantities confirmed for ${o.id}: ${itemText(items.filter((i) => i.quantity > 0))}.${warnGap(o, items)}\nTo finish the pickup, answer the food check and add a photo.`, actions: finishPickup(o, items, 'Food check and photo') });
+
+  function countChat(o, p) {
+    if (openHolds(o.id).length || o.blocked) return { opp: o.id, text: 'Please wait: the NGO admin has a decision to make on this job.' };
+    const estimated = estimateOf(o);
+    const before = countOf(o);
+    const save = (items, confirmed) => run('INSERT OR REPLACE INTO counts (opportunity_id,vehicle_id,items,confirmed,updated_at) VALUES (?,?,?,?,?)', o.id, o.vehicle_id, JSON.stringify(items), confirmed ? 1 : 0, now());
+    const said = cleanItems(p.items).filter((i) => i.unit);
+    if (p.intent === 'yes' && !said.length) {
+      if (before.confirmed) return nextStep(o, before.items);
+      if (!compareCount(estimated, before.items).missing.length) {
+        if (!before.items.some((i) => i.quantity > 0)) return { opp: o.id, text: 'There is no food to pick up in that count. Please contact the NGO admin, or send the right amounts.' };
+        save(before.items, true);
+        return nextStep(o, before.items);
+      }
+    }
+    if (p.intent === 'no' && !said.length) return { opp: o.id, text: 'What is the right amount? For example: "' + `${estimated[0].food_item} 20 kg` + '".' };
+    const { items, unclear } = mergeCount(estimated, before?.items || [], said);
+    const { lines, missing, same } = compareCount(estimated, items);
+    save(items, same && !unclear.length);
+    if (same && !unclear.length) return nextStep(o, items);
+    const which = unclear.map((i) => `Which food is the ${itemText([{ ...i, food_item: '' }]).trim()}: ${i.among.join(' or ')}?`);
+    if (!items.length) return { opp: o.id, text: [`The donor estimated ${itemText(estimated)} for ${o.id}.`, ...(which.length ? which : ['How much did you collect? Give each food with its amount and unit, or reply "same as estimated".'])].join('\n'), actions: finishPickup(o, []) };
+    const ask = which.length ? which : missing.length ? [`How much ${missing.join(' and ')} did you collect? You can also reply "same as estimated" or "missing".`] : [`${warnGap(o, items).trim()}`, 'Is this right? Reply yes, or send the correct amount.'].filter(Boolean);
+    return { opp: o.id, text: [`${o.id}, compared with the donor's estimate:`, ...lines, ...ask].join('\n'), actions: finishPickup(o, items) };
+  }
+
+  /** "Does it match the estimate?", for the current job, or an earlier one of this driver's. */
+  function compareChat(userId, p) {
+    const mine = all('SELECT * FROM opportunities WHERE vehicle_id=? ORDER BY n DESC', Number(userId));
+    const o = p.opportunity_id ? mine.find((x) => x.id === p.opportunity_id) : mine.find((x) => ['Requested', 'In-Progress'].includes(x.status)) || mine[0];
+    if (!o) return { text: p.opportunity_id ? "I can't find that among your jobs." : 'You have no jobs on record yet.' };
+    const estimated = estimateOf(o), c = countOf(o);
+    const items = o.actual_count ? JSON.parse(o.actual_count) : c?.items;
+    if (!items?.length) return { opp: o.id, text: `The donor estimated ${itemText(estimated)} for ${o.id}.${o.status === 'Requested' ? ' When you collect it, tell me the amounts and I\'ll compare them.' : ' No collected amount is on record.'}` };
+    const r = compareCount(estimated, items);
+    const waiting = !o.actual_count && !c.confirmed;
+    return { opp: o.id, text: [`${o.id}, compared with the donor's estimate:`, ...r.lines, ...(waiting ? [r.missing.length ? `How much ${r.missing.join(' and ')} did you collect?` : 'Is this right? Reply yes, or send the correct amount.'] : [])].join('\n') };
+  }
+
   function driverChat(userId, p) {
     const o = one("SELECT * FROM opportunities WHERE vehicle_id=? AND status IN ('Requested','In-Progress') ORDER BY n DESC", Number(userId));
     if (p.intent === 'help') return { opp: o?.id, text: HELP.driver };
     if (p.intent === 'other') return { opp: o?.id, text: OUT_OF_SCOPE };
     if (p.intent === 'query' && p.query) return answerOwnQuestion({ ...p.query, mention: p.query.mention || p.opportunity_id }, { role: 'driver', rows: ownRecords('driver', userId), clock });
+    if (p.intent === 'compare') return compareChat(userId, p);
     if (!o) return { text: 'You have no job right now. I\'ll message you when a pickup is assigned.' };
-    if (p.intent === 'ack') {
+    const count = o.status === 'Requested' ? countOf(o) : null;
+    if (count && ['yes', 'no'].includes(p.intent)) return countChat(o, p);
+    if (p.intent === 'no') return { opp: o.id, text: 'I have no question waiting for that answer. ' + HELP.driver };
+    if (['ack', 'yes'].includes(p.intent)) {
       if (o.status !== 'Requested' || o.acked_at) return { opp: o.id, text: `${o.id} is already accepted.` };
       acknowledge(userId, o.id);
       return { opp: o.id, text: `Collect from ${o.donor_name}, ${o.pickup_location}.` };
     }
     if (p.intent === 'pickup') {
-      if (o.status !== 'Requested') return { opp: o.id, text: `${o.id} is already picked up.` };
-      return { opp: o.id, text: 'Please check the quantities, answer the food check and add a photo to confirm the pickup.', actions: [{ type: 'pickup', id: o.id, items: cleanItems(p.items), label: 'Confirm pickup' }] };
+      if (o.status !== 'Requested') return { opp: o.id, text: `${o.id} is already picked up: ${itemText(JSON.parse(o.actual_count))}. To correct it, please contact the NGO admin.` };
+      return countChat(o, p);
     }
     if (p.intent === 'deliver') {
-      if (o.status === 'Requested') return { opp: o.id, text: 'Please confirm the pickup first.', actions: [{ type: 'pickup', id: o.id, items: [], label: 'Confirm pickup' }] };
+      if (o.status === 'Requested') return { opp: o.id, text: 'Please confirm the pickup first.', actions: finishPickup(o, count?.items || []) };
       return { opp: o.id, text: 'Please add a delivery photo to mark it as delivered.', actions: [{ type: 'deliver', id: o.id, label: 'Confirm delivery' }] };
     }
     return { opp: o.id, text: `${statusLine(o)} Pickup: ${o.pickup_location}. Safe until ${time(o.safe_until)}.` };
@@ -925,8 +987,9 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const context = draft ? (draft.duplicate_of ? 'The agent asked whether this is a new batch.' : `The agent asked the donor for: ${missingText(userId)}. Items so far: ${itemText(JSON.parse(draft.data).items.filter((i) => i.unit)) || 'none'}`) : '';
     const a = role === 'admin' ? getAdding() : null;
     const adding = a && { kind: a.kind, asked: a.asked };
-    const known = a ? `The agent is adding a new ${ADDING[a.kind].label} and asked for: ${a.asked}. Details so far: ${JSON.stringify(a.data)}` : role === 'admin' && about ? `The admin picked the opportunity ${str(about, 20)}. "The driver", "the donor" or "it" without a name refers to that opportunity.` : context;
-    const { parsed, usage } = await reader.read({ role, text, now: now(), context: known, adding });
+    const counting = role === 'driver' ? countingFor(userId) : null;
+    const known = counting ? `The driver is collecting food. ${counting.asked === 'confirm' ? 'The agent showed the amounts and asked if they are right.' : counting.asked ? 'The agent asked how much was collected.' : 'The agent has not asked about the amounts.'} The donor's estimate, and what is counted so far: ${JSON.stringify(counting)}` : a ? `The agent is adding a new ${ADDING[a.kind].label} and asked for: ${a.asked}. Details so far: ${JSON.stringify(a.data)}` : role === 'admin' && about ? `The admin picked the opportunity ${str(about, 20)}. "The driver", "the donor" or "it" without a name refers to that opportunity.` : context;
+    const { parsed, usage } = await reader.read({ role, text, now: now(), context: known, adding, counting });
     return tx(() => {
       say(role, userId, text, { sender: 'user' });
       const typed = Number(one('SELECT last_insert_rowid() id').id);
@@ -959,7 +1022,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   function driverState(id) {
     const v = one('SELECT id,vehicle_number,driver FROM vehicles WHERE id=?', Number(id));
     const jobs = all('SELECT * FROM opportunities WHERE vehicle_id=? ORDER BY n DESC LIMIT 30', Number(id)).map((o) => ({
-      ...view(o), drops: [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,address,pincode,map_link,contact_name,phone FROM hunger_spots WHERE id=?', s)),
+      ...view(o), counted: o.status === 'Requested' ? countOf(o) : null, drops: [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,address,pincode,map_link,contact_name,phone FROM hunger_spots WHERE id=?', s)),
     }));
     return { me: v, jobs, messages: messagesFor('driver', id) };
   }

@@ -3,10 +3,12 @@ import { h, start, form, field, select, dialog, itemRows, photoPicker, tag, fact
 const YES_NO = [['', 'Choose'], 'Yes', 'No', 'Unsure'];
 
 function pickup(o, act, said = []) {
-  const items = itemRows(o.estimated.map((e) => { const s = said.find((x) => x.food_item.toLowerCase() === e.food_item.toLowerCase()); return { ...e, ...(s || {}), servings: s && s.quantity !== e.quantity ? undefined : e.servings }; }));
+  const count = o.counted?.items || said; // what the driver told the agent
+  const named = (list, i) => list.find((x) => x.food_item.toLowerCase() === i.food_item.toLowerCase());
+  const items = itemRows([...o.estimated.map((e) => { const s = named(count, e); return { ...e, ...(s || {}), servings: s && s.quantity !== e.quantity ? undefined : e.servings }; }), ...count.filter((i) => !named(o.estimated, i))]);
   const photos = photoPicker('Photo of the food');
   const d = dialog(`Confirm pickup ${o.id}`,
-    form([h('h3', {}, 'Actual quantities'), h('p', { class: 'soft' }, 'These are the donor\'s estimates. Correct anything that is different.'), items.el,
+    form([h('h3', {}, 'Actual quantities'), h('p', { class: 'soft' }, o.counted?.confirmed ? 'You confirmed these amounts in the chat.' : count.length ? 'These are the amounts from the chat, and the donor\'s estimates for the rest. Correct anything that is different.' : 'These are the donor\'s estimates. Correct anything that is different.'), items.el,
       h('h3', {}, 'Food check'), h('div', { class: 'fields' }, select('Cooked or packaged?', 'type', [['', 'Choose'], 'Cooked', 'Packaged', 'Unsure']), field('Time cooked, or how long ago', 'time_cooked', { required: true, placeholder: '1 hour ago, or unsure' }),
         select('Held hot or chilled?', 'held', [['', 'Choose'], 'Hot', 'Chilled', ['No', 'Neither'], 'Unsure']), select('Is the container covered?', 'covered', YES_NO), select('Does it look and smell normal?', 'normal', YES_NO)), photos.el],
     'Confirm pickup', async (f) => { await act('pickup', { id: o.id, items: items.read(), checklist: f, photos: await photos.read() }); d.close(); }));
@@ -20,7 +22,7 @@ const job = (o, { act, tryAct }) => h('section', { class: 'card' },
   h('div', { class: 'row' }, h('h3', { class: 'grow' }, o.id), tag(o.status)),
   o.blocked && h('p', { class: 'error' }, 'Do not deliver this food. Please contact the NGO admin.'),
   !o.blocked && o.waiting && h('p', { class: 'note' }, 'Please hold. The NGO admin is deciding.'),
-  facts([['Food', itemText(o.actual || o.estimated)], ['Collect from', h('span', {}, `${o.donor_name}, ${o.pickup_location} `, safeLink(o.pickup_map, 'Map'))], ['Expected', o.status === 'Requested' && o.pickup_eta && fmt(o.pickup_eta)],
+  facts([['Food', itemText(o.actual || o.estimated)], ['Donor estimated', o.actual && itemText(o.actual) !== itemText(o.estimated) && itemText(o.estimated)], ['Collect from', h('span', {}, `${o.donor_name}, ${o.pickup_location} `, safeLink(o.pickup_map, 'Map'))], ['Expected', o.status === 'Requested' && o.pickup_eta && fmt(o.pickup_eta)],
     ...o.drops.map((s) => ['Deliver to', h('span', {}, `${s.name}, ${s.address} ${s.pincode}. ${s.contact_name || ''} `, s.phone && h('a', { href: `tel:${s.phone}` }, s.phone), ' ', safeLink(s.map_link, 'Map'))]), ['Deliver before', fmt(o.safe_until)], ['Delivered', o.delivered_at && fmt(o.delivered_at)]]),
   photoRow(o.photos),
   h('div', { class: 'row' }, o.status === 'Requested' && !o.acked_at && h('button', { class: 'primary', onclick: () => tryAct('ack', { id: o.id }) }, 'Accept this pickup'),

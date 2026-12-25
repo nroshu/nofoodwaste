@@ -20,6 +20,8 @@ You can ask the agent on the admin page about any record: "phone of DN4", "which
 
 Donors and drivers can ask about their own opportunities, current and past: "who is collecting my food" (with the driver's phone number), "my past requests", "where do I deliver", "what did I deliver yesterday". Their questions are only ever run on their own records.
 
+When a driver collects food, they can tell the agent the amounts: "collected 25 kg rice, dal missing" or "same as estimated". The agent compares each food with the donor's estimate and asks the driver to confirm any difference. The driver then answers the food check and adds a photo to finish the pickup. If the amounts differ by more than 25%, the NGO admin decides before delivery.
+
 You can also add donors, hunger spots and drivers by chatting with the agent on the admin page. Say "add a donor", "add a hunger spot" or "add a driver". It asks for what it needs, shows a summary, and saves only after you confirm. New donors and hunger spots still need your approval. The tables show who added each record: the agent, by chat, or the admin. Starting records and donors who registered themselves count as admin.
 
 Drivers work the same way: open Vehicles and drivers and choose **Setup code**. On the Driver page, the driver chooses **I have a setup code** and sets a password. Codes work once, for 24 hours. Adding a vehicle, or changing a driver's name, also gives a code, and a name change stops the old driver's password.
