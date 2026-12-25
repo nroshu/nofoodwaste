@@ -167,7 +167,8 @@ Reported problems appear on the **Logs** tab and in your chat. Choose **Resolve*
 | NGO admin | See what is waiting | “what is pending” |
 | NGO admin | Look something up | “which drivers are free”, “phone of DN3” |
 | NGO admin | Follow vehicles | “where are the vehicles” |
-| NGO admin | See totals | “summary” |
+| NGO admin | See totals | “summary”, “how many people were fed today” |
+| NGO admin | Compare results | “who donated the most this month”, “how much food did DN3 donate this year” |
 | NGO admin | Check the app | “any errors or problems” |
 | Donor or driver | Report a problem | “the app is not working”, or choose **Report a problem** |
 

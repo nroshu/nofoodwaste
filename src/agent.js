@@ -4,9 +4,10 @@ import { randomInt } from 'node:crypto';
 import { hashPassword, checkPassword, normalizeVehicle, newToken, sha256 } from './auth.js';
 import { mergeCount, compareCount, UNNAMED } from './count.js';
 import { CHECK, nextCheck, cleanCheck, checkText, badAnswers } from './check.js';
-import { answerQuestion, answerOwnQuestion, namesRecord } from './lookup.js';
+import { answerQuestion, answerOwnQuestion, namesRecord, namedIn } from './lookup.js';
 import { createLogs } from './logs.js';
-import { createReports, periodIn } from './report.js';
+import { createReports } from './report.js';
+import { readReportQuestion } from './ask-report.js';
 import { placePosition, roadKm, validPosition } from './geo.js';
 import { matchSpot, rankPlans, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
@@ -1223,6 +1224,10 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const o = id ? one('SELECT * FROM opportunities WHERE id=?', id) : null;
     if (id && !o && ['status', 'close', 'cost'].includes(p.intent)) return { text: `${id} is not on record.` };
     const at = { opp: o?.id };
+    if (['query', 'summary', 'status', 'other'].includes(p.intent) && !p.opportunity_id) {
+      const q = readReportQuestion(text, clock.date(now()), (s) => namedIn(s, records()));
+      if (q && (!about || q.period)) return reports.answer(q); // with a rescue chosen and no dates given, the question is about that rescue
+    }
     switch (p.intent) {
       case 'where': return whereAdmin(o, text);
       case 'query':
@@ -1255,10 +1260,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         return { text: `All conversations so far: ${t.k.toLocaleString('en-IN')} tokens, ${usd(t.c)}. The Costs tab shows each opportunity.`, actions: [{ type: 'tab', tab: 'costs', label: 'Open costs' }] };
       }
       case 'health': return { ...at, text: logs.summary(), actions: [{ type: 'tab', tab: 'logs', label: 'Open logs' }] };
-      case 'summary': {
-        const which = /\bsummary\b/i.test(text) ? null : periodIn(text, clock.date(now()));
-        return { ...at, text: which ? reports.reportText(which) : weeklyText(), actions: [{ type: 'tab', tab: 'reports', label: 'Open reports', ...(which && { report: which }) }] };
-      }
+      case 'summary': return { ...at, text: weeklyText(), actions: [{ type: 'tab', tab: 'reports', label: 'Open reports' }] };
       case 'status': {
         const list = o ? [o] : all("SELECT * FROM opportunities WHERE status<>'Closed' ORDER BY n DESC LIMIT 10");
         return { ...at, text: list.length ? list.map(statusLine).join('\n') : 'There are no open opportunities.' };

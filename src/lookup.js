@@ -311,6 +311,9 @@ function distance(q, data, show, open) {
 /** Whether a text gives the full name or ID of a record, for questions with no other clue, such as "tell me about Taj Deccan". */
 export const namesRecord = (text, data) => { const r = findNamed(text, data, null, false); return Boolean(r.found?.length); };
 
+/** The donor, hunger spot or driver a text names, by ID, vehicle number, full name or a word that stands out. */
+export const namedIn = (text, data) => findNamed(text, data, null, true);
+
 // ---------- a donor's or driver's questions about their own opportunities ----------
 const OWN_FIELDS = { id: 'ID', status: 'Status', food: 'Food' };
 const OWN_TIMES = { created_at: 'Requested', ready_by: 'Ready by', safe_until: 'Safe until', pickup_eta: 'Pickup expected', pickedup_at: 'Picked up', delivered_at: 'Delivered', closed_at: 'Closed', people_fed: 'People fed' };

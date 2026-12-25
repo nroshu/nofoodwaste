@@ -9,7 +9,8 @@ import { createClock } from '../src/clock.js';
 import { createReader } from '../src/reader.js';
 import { createAgent } from '../src/agent.js';
 import { createApp } from '../src/app.js';
-import { periodOf, periodIn } from '../src/report.js';
+import { periodOf } from '../src/report.js';
+import { takePeriod } from '../src/ask-report.js';
 
 const config = JSON.parse(readFileSync(new URL('../config.json', import.meta.url)));
 const PHOTO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -147,8 +148,46 @@ test('asking for a report in the chat', async () => {
   assert.match(last.text, /^Report for Nov 2026\nFood delivered: 25 kg\nPeople fed: 24\nDeliveries: 1/);
   assert.deepEqual(last.actions, [{ type: 'tab', tab: 'reports', label: 'Open reports', report: { period: 'month', date: '2026-11-30' } }]);
   assert.match((await ask('yearly report')).text, /^Report for 2026, so far/);
-  assert.match((await ask("today's report")).text, /^Report for 25 Dec 2026, so far/);
-  assert.match((await ask('donor wise report this month')).text, /^Report for Dec 2026, so far/);
+  assert.match((await ask("today's report")).text, /^25 Dec 2026, so far: no food was delivered\.$/);
+  assert.match((await ask('donor wise report this month')).text, /^Dec 2026, so far: no food was delivered/);
   assert.match((await ask('weekly summary')).text, /^Weekly summary/);
-  assert.equal(periodIn('show me a report', '2026-12-25'), null);
+});
+
+test('periods in a question', () => {
+  const read = (s) => { const { period: p, bad } = takePeriod(s, '2026-12-25'); return bad ? 'unclear' : p && [p.start, p.end - 1].map((x) => new Date(x).toISOString().slice(0, 10)).join(' '); };
+  for (const [text, want] of [['today', '2026-12-25 2026-12-25'], ['yesterday', '2026-12-24 2026-12-24'], ['this week', '2026-12-21 2026-12-27'], ['last week', '2026-12-14 2026-12-20'], ['last month', '2026-11-01 2026-11-30'], ['last year', '2025-01-01 2025-12-31'],
+    ['in the last 7 days', '2026-12-19 2026-12-25'], ['on 24 december', '2026-12-24 2026-12-24'], ['on december 24th, 2025', '2025-12-24 2025-12-24'], ['on 28 december', '2025-12-28 2025-12-28'], ['on 24/12/2026', '2026-12-24 2026-12-24'], ['in november', '2026-11-01 2026-11-30'], ['in may 2026', '2026-05-01 2026-05-31'],
+    ['in 2025', '2025-01-01 2025-12-31'], ['from 1 to 15 december', '2026-12-01 2026-12-15'], ['between 28 november and 3 december', '2026-11-28 2026-12-03'], ['since 1 december', '2026-12-01 2026-12-25'], ['on 31 february', 'unclear'], ['before 5 december', 'unclear'], ['so far', null], ['may i ask', null]]) assert.equal(read(text), want, text);
+});
+
+test('questions the reports can answer', async () => {
+  const { agent, rescue, kg, c } = site('2026-11-20T08:00:00');
+  rescue('2026-11-20T09:00:00', 'DN3', [kg('Rice', 25)], { people: 23 });
+  rescue('2026-12-23T09:00:00', 'DN2', [kg('Dal', 30)], { people: 28 });
+  rescue('2026-12-24T09:00:00', 'DN3', [kg('Rice', 26)], { people: 24 });
+  rescue('2026-12-25T09:00:00', 'DN3', [kg('Rice', 24)], { people: 22 });
+  c.t = ist('2026-12-25T15:50:00');
+  const ask = async (text) => { await agent.chat('admin', 'admin', text); return agent.adminState().messages.at(-1).text; };
+  for (const [text, want] of [
+    ['how many peple were fed today', /^25 Dec 2026, so far: 22 people were fed, from 1 closed delivery\.$/],
+    ['how many people were fed today?', /: 22 people were fed/], ['How many people did we feed this week', /: 74 people/], ['people fed yesterday', /^24 Dec 2026: 24 people/], ['how many people have we fed so far', /^All time: 97 people/],
+    ['how many people got food today', /: 22 people/], ['how many meals did we serve in november', /^Nov 2026: 23 people were fed.*\nThe app counts people fed, not meals\.$/],
+    ['how much food was rescued this month', /^Dec 2026, so far: 80 kg of food, in 3 deliveries\.$/], ['how much food did we deliver last month', /^Nov 2026: 25 kg/], ['how many deliveries were made this week', /: 3 deliveries, 80 kg/],
+    ['how much food did Apollo Hospitals donate this month', /, Apollo Hospitals: 50 kg of food, in 2 deliveries/], ['how much did DN3 donate this year', /, Apollo Hospitals: 75 kg/], ['how much rice was donated this week', /: 50 kg Rice delivered/], ['how much paneer was donated this week', /no delivery has "paneer"/],
+    ['who donated the most food this month', /^Dec 2026, so far, donors by food:\nApollo Hospitals: 50 kg, 2 deliveries, 46 people fed\nTaj Deccan: 30 kg/], ['top donors this year', /donors by food:\nApollo Hospitals: 75 kg/], ['which hunger spot got the most food this month', /hunger spots by food:\n/], ['which driver delivered the most this week', /drivers by food:\n/],
+    ['food donated by each donor this month', /donors by food:\nApollo.*\nTaj/], ['how many donors donated this week', /: 2 donors took part/], ['what food was donated this week', /food delivered:\nRice: 50 kg\nDal: 30 kg/],
+    ['what percent was delivered on time this month', /3 of 3 deliveries .*100%/], ['average delivery time this week', /about 30 minutes/], ['how many rescues were closed without proof this year', /: 0 requests were closed without proof/],
+    // it says so rather than giving everyone's total for something it does not know
+    ['how much did Foo Hotel donate this month', /^I can't give a total for "foo hotel"/], ['how many children were fed today', /^I can't give a total for "children"/], ['food donated by DN99 this month', /^DN99 is not on record/], ['how many people were fed on 31 february', /which dates you mean/], ['how many people were fed on 1 march', /no food was delivered/],
+    // questions about the records are answered from the records, as before
+    ['how many donors do we have', /^5 donors/], ['hunger spots with the most people', /HSP7/], ['which drivers are free', /drivers\. Availability is Free/], ['phone of DN3', /Phone:/], ['opportunities delivered this month', /^3 of 4 opportunities/], ['how many people were fed by OPP0004', /^OPP0004\nPeople fed: 22/], ['what is the weather today', /only help with food rescue/], ['how many people will be fed tomorrow', /^(?!.*were fed)/s],
+  ]) assert.match(await ask(text), want, text);
+});
+
+test('people fed: a delivery that is not closed yet is pointed out', async () => {
+  const { agent, rescue, kg, c } = site('2026-12-25T08:00:00');
+  const id = rescue('2026-12-25T09:00:00', 'DN3', [kg('Rice', 25)]);
+  c.t = ist('2026-12-25T15:50:00');
+  await agent.chat('admin', 'admin', 'how many people were fed today');
+  assert.match(agent.adminState().messages.at(-1).text, new RegExp(`: 0 people were fed, from 0 closed deliveries\\.\n1 delivery is not closed yet \\(${id}\\)`));
 });

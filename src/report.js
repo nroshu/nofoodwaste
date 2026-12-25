@@ -26,14 +26,6 @@ export function periodOf(period, date) {
   return { start: Date.UTC(y, 0, 1), end: Date.UTC(y + 1, 0, 1), label: String(y) };
 }
 
-/** "monthly report", "report for last year", "yesterday's report": which report is meant, or null if no period is named. */
-export function periodIn(words, today) {
-  const t = words.toLowerCase(), at = Date.parse(`${today}T00:00:00Z`);
-  const period = /\b(?:daily|today|yesterday|day)\b/.test(t) ? 'day' : /\b(?:monthly|month)\b/.test(t) ? 'month' : /\b(?:yearly|annual|annually|year)\b/.test(t) ? 'year' : /\b(?:weekly|week)\b/.test(t) ? 'week' : null;
-  if (!period) return null;
-  return { period, date: /\b(?:last|previous|yesterday)\b/.test(t) ? text(periodOf(period, today).start - DAY) : text(at) };
-}
-
 export function createReports({ all, clock, now, itemText }) {
   const ms = (day) => clock.parse(`${text(day)}T00:00`);
   const delivered = (p) => all("SELECT * FROM opportunities WHERE delivered_at>=? AND delivered_at<? AND COALESCE(proof_status,'')<>'Closed-Without-Proof'", ms(p.start), ms(p.end))
@@ -113,10 +105,67 @@ export function createReports({ all, clock, now, itemText }) {
       ...(donor && { rescues: rows.sort((a, b) => a.delivered_at - b.delivered_at).map((r) => ({ id: r.id, at: r.delivered_at, food: itemText(r.items), spot: r.spot_name, people: r.status === 'Closed' ? r.fed : null })) }),
     };
   }
-  function reportText(which) {
-    const r = report(which), t = r.totals, top = r.donors.find((d) => d.deliveries);
-    return [`Report for ${r.label}${r.ongoing ? ', so far' : ''}`, `Food delivered: ${t.kg} kg${t.other.length ? `, and ${t.other.join(', ')}` : ''}`, `People fed: ${t.people}${t.unchecked ? ` (${t.unchecked} deliver${t.unchecked === 1 ? 'y' : 'ies'} not closed yet, so not counted here)` : ''}`,
-      `Deliveries: ${t.deliveries}`, `Donors whose food was delivered: ${t.donors}`, top && `Most food from: ${top.name}, ${top.kg} kg`].filter(Boolean).join('\n');
+
+  // ---------- answers in the chat ----------
+  const many = (n, one, more = `${one}s`) => `${n.toLocaleString('en-IN')} ${n === 1 ? one : more}`;
+  const EXAMPLES = 'You can ask about a day, week, month or year, or "the last 10 days".';
+  const SUBJECTS = {
+    donor: { table: 'donors', many: 'donors', key: (o) => o.donor_id, name: (o) => o.donor_name, one: (o, id) => o.donor_id === id },
+    spot: { table: 'hunger_spots', many: 'hunger spots', key: (o) => [o.hungerspot_id, o.second_spot_id].filter(Boolean).join('+'), name: (o) => o.spot_name || 'Not recorded', one: (o, id) => [o.hungerspot_id, o.second_spot_id].includes(id) },
+    driver: { table: 'vehicles', many: 'drivers', key: (o) => o.delivered_by || o.driver_name, name: (o) => o.delivered_by || o.driver_name || 'Not recorded', one: (o, id) => o.vehicle_id === id },
+  };
+
+  /** q comes from readReportQuestion. */
+  function answer(q) {
+    const actions = [{ type: 'tab', tab: 'reports', label: 'Open reports', ...(q.period?.which && { report: q.period.which }) }];
+    if (q.bad) return { text: `I can't work out which dates you mean. ${EXAMPLES}`, actions };
+    if (q.missing) return { text: `${q.missing} is not on record.` };
+    if (q.choose) return { text: `Which one do you mean? ${q.choose.map((x) => `${x.row.name || x.row.driver} (${x.row.id || x.row.vehicle_number})`).join(', ')}` };
+    if (q.unknown) return { text: `I can't give a total for "${q.unknown}". I can for everyone, or for one donor, hunger spot or driver by name or ID.`, actions };
+    const today = Date.parse(`${clock.date(now())}T00:00:00Z`), p = q.period || { start: Date.UTC(2000, 0, 1), end: today + DAY, label: 'All time' };
+    const subject = q.one && Object.values(SUBJECTS).find((s) => s.table === q.one.table), id = q.one && (q.one.row.id ?? q.one.row.key), who = q.one && (q.one.row.name || q.one.row.driver);
+    const mine = (o) => !subject || subject.one(o, id);
+    const rows = delivered(p).filter(mine), t = head(rows), list = foods(rows), other = list.filter((f) => f.unit !== 'kg');
+    const when = `${p.label[0].toUpperCase()}${p.label.slice(1)}${q.period?.which && today >= p.start && today < p.end ? ', so far' : ''}`, title = who ? `${when}, ${who}` : when;
+    const say = (...lines) => ({ text: lines.filter(Boolean).join('\n'), actions });
+    const unweighed = other.length ? `, and ${other.map((f) => `${f.amount} ${f.unit} ${f.name}`).join(', ')}` : '';
+    const open = rows.filter((o) => o.status !== 'Closed');
+    const waiting = open.length ? `${many(open.length, 'delivery is', 'deliveries are')} not closed yet (${open.slice(0, 5).map((o) => o.id).join(', ')}${open.length > 5 ? ' and more' : ''}), so the people fed are not counted yet. Close ${open.length === 1 ? 'it' : 'them'} to add the number.` : '';
+    const shared = subject === SUBJECTS.spot && rows.some((o) => o.second_spot_id) && 'Some of this food was shared with another hunger spot, and the whole amount is counted here.';
+    const none = `${title}: no food was delivered.`;
+
+    if (q.ask === 'no_proof') {
+      const n = all("SELECT * FROM opportunities WHERE proof_status='Closed-Without-Proof' AND closed_at>=? AND closed_at<?", ms(p.start), ms(p.end)).filter(mine);
+      return say(`${title}: ${many(n.length, 'request was', 'requests were')} closed without proof${n.length ? ` (${n.slice(0, 10).map((o) => o.id).join(', ')}${n.length > 10 ? ' and more' : ''})` : ''}.`, n.length && 'They are not counted in the other totals.');
+    }
+    if (!rows.length) return say(none);
+    if (q.ask === 'people') return say(`${title}: ${many(t.people, 'person was', 'people were')} fed, from ${many(rows.length - open.length, 'closed delivery', 'closed deliveries')}.`, q.meals && 'The app counts people fed, not meals.', waiting, shared);
+    if (q.ask === 'deliveries') return say(`${title}: ${many(t.deliveries, 'delivery', 'deliveries')}, ${t.kg} kg of food${unweighed}.`);
+    if (q.ask === 'food' && q.item) {
+      const hit = list.filter((f) => ` ${f.name.toLowerCase()} `.includes(` ${q.item} `));
+      return say(hit.length ? `${title}: ${hit.map((f) => `${f.amount} ${f.unit} ${f.name}`).join(', ')} delivered.` : `${title}: no delivery has "${q.item}" as a food name. The foods delivered were ${list.slice(0, 10).map((f) => f.name).join(', ')}.`);
+    }
+    if (q.ask === 'food') return say(`${title}: ${t.kg} kg of food${unweighed}, in ${many(t.deliveries, 'delivery', 'deliveries')}.`, shared);
+    if (q.ask === 'foods') return say(`${title}, food delivered:`, ...list.slice(0, 15).map((f) => `${f.name}: ${f.amount} ${f.unit}`), list.length > 15 && `And ${list.length - 15} more. The Reports tab has them all.`);
+    if (q.ask === 'on_time') {
+      const known = rows.filter((o) => o.safe_until), good = known.filter((o) => o.delivered_at <= o.safe_until).length;
+      return say(known.length ? `${title}: ${good} of ${many(known.length, 'delivery', 'deliveries')} reached the hunger spot within the safe time (${Math.round((good / known.length) * 100)}%), and ${known.length - good} late.` : none);
+    }
+    if (q.ask === 'minutes') {
+      const known = rows.filter((o) => o.pickedup_at);
+      return say(known.length ? `${title}: about ${many(Math.round(sum(known, (o) => (o.delivered_at - o.pickedup_at) / 60000) / known.length), 'minute')} from pickup to delivery on average, over ${many(known.length, 'delivery', 'deliveries')}.` : none);
+    }
+    const names = Object.fromEntries(all('SELECT id,name FROM donors').map((d) => [d.id, d.name]));
+    const groups = (s) => group(rows, s.key, (o) => (s === SUBJECTS.donor && names[o.donor_id]) || s.name(o)).map((g) => ({ name: g.name, ...head(g.rows) })).sort(most);
+    if (q.ask === 'count') { const g = groups(SUBJECTS[q.subject]); return say(`${title}: ${many(g.length, SUBJECTS[q.subject].many.slice(0, -1), SUBJECTS[q.subject].many)} took part in the deliveries: ${g.slice(0, 15).map((x) => x.name).join(', ')}${g.length > 15 ? ' and more' : ''}.`); }
+    const line = (x) => `${x.name}: ${x.kg} kg, ${many(x.deliveries, 'delivery', 'deliveries')}, ${many(x.people, 'person', 'people')} fed`;
+    if (q.ask === 'rank') {
+      const s = SUBJECTS[q.subject], g = groups(s).sort((a, b) => (q.least ? a[q.by] - b[q.by] : b[q.by] - a[q.by]) || most(a, b));
+      const best = g.filter((x) => x[q.by] === g[0][q.by]), by = { kg: 'food', people: 'people fed', deliveries: 'deliveries' }[q.by];
+      return say(`${title}, ${s.many} by ${by}${q.least ? ', lowest first' : ''}:`, ...(q.all ? g : [...best, ...g.filter((x) => !best.includes(x)).slice(0, Math.max(0, 3 - best.length))]).slice(0, 15).map(line), q.least && 'Only those with a delivery in this period are listed.', q.by === 'people' && waiting);
+    }
+    const top = !subject && groups(SUBJECTS.donor)[0];
+    return say(`Report for ${title}`, `Food delivered: ${t.kg} kg${unweighed}`, `People fed: ${t.people}`, `Deliveries: ${t.deliveries}`, !subject && `Donors whose food was delivered: ${groups(SUBJECTS.donor).length}`, top && `Most food from: ${top.name}, ${top.kg} kg`, waiting, shared);
   }
-  return { report, reportText };
+  return { report, answer };
 }
