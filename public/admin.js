@@ -1,4 +1,4 @@
-import { h, api, start, form, field, select, dialog, requestForm, tag, facts, fmt, usd, itemText, photoRow, safeLink } from './common.js';
+import { h, api, start, form, field, select, dialog, requestForm, tag, facts, fmt, usd, itemText, photoRow, safeLink, whereabouts } from './common.js';
 
 let tab = 'approvals';
 const waiting = (x) => ['Requested', 'Pending', 'In-Progress'].includes(x.status);
@@ -9,8 +9,12 @@ const addedBy = (x) => (x.created_by === 'agent' ? 'Agent' : 'Admin');
 const small = (label, onclick, cls = '') => h('button', { class: `small ${cls}`, onclick }, label);
 const place = (x) => h('span', {}, `${x.address}, ${x.pincode} `, safeLink(x.map_link, 'Map'));
 
+/** The vehicle on an opportunity: who, where it is now, and when it should arrive. */
+const vehicleCell = (o, l) => (!o.driver_name ? 'Not assigned' : h('div', {}, h('div', {}, `${o.vehicle_number}, ${o.driver_name}`), ['Requested', 'In-Progress'].includes(o.status) && h('div', { class: 'soft' }, l && h('div', {}, whereabouts(l, true)),
+  o.status === 'Requested' && o.pickup_eta && h('div', {}, `Pickup about ${fmt(o.pickup_eta)}`), o.drop_eta && h('div', { class: o.late ? 'error' : '' }, `Drop about ${fmt(o.drop_eta)}${o.late ? ', after the safe time' : ''}`))));
+
 const placeFields = (x) => [field('Name', 'name', { required: true, value: x.name || '' }), field('Address', 'address', { required: true, value: x.address || '' }), field('Pincode', 'pincode', { required: true, pattern: '\\d{6}', value: x.pincode || '' }),
-  field('Google Maps link', 'map_link', { type: 'url', value: x.map_link || '' }), field('Contact person', 'contact_name', { value: x.contact_name || '' }), field('Phone', 'phone', { type: 'tel', value: x.phone || '' })];
+  field('Google Maps link. For exact distances, use one that has the position, such as https://maps.google.com/?q=17.4300,78.4100', 'map_link', { type: 'url', value: x.map_link || '' }), field('Contact person', 'contact_name', { value: x.contact_name || '' }), field('Phone', 'phone', { type: 'tel', value: x.phone || '' })];
 const edit = (title, fields, save) => { const d = dialog(title, form([h('div', { class: 'fields' }, fields)], 'Save', async (f) => { await save(f); d.close(); })); };
 
 const editDonor = (x, act) => edit(x.id ? `Edit ${x.id}` : 'Add a donor', placeFields(x), (f) => act('donor-save', { ...f, id: x.id }));
@@ -103,14 +107,14 @@ const views = {
     if (r.status === 'duplicate') throw new Error(`This looks the same as ${r.of}. The donor has been left a question to confirm whether it is a new batch.`);
     d.close();
   }, [select('Donor', 'donor_id', s.donors.filter((x) => x.status === 'Approved').map((x) => [x.id, `${x.name} (${x.id})`]))])); } }, 'Add a request')),
-  s.opportunities.length ? table(['ID', 'Status', 'Donor', 'Food', 'Hunger spot', 'Vehicle', 'Safe until', 'Token usage', ''], s.opportunities.map((o) => tr(o.id, h('span', {}, tag(o.status), ' ', o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting')), o.donor_name, itemText(o.actual || o.estimated), o.spot_name || 'Not decided', o.driver_name ? `${o.vehicle_number}, ${o.driver_name}` : 'Not assigned', fmt(o.safe_until), tokens(o.cost), small('Open', () => review(o, t))))) : h('section', { class: 'card' }, h('p', {}, 'No food requests yet.'))],
+  s.opportunities.length ? table(['ID', 'Status', 'Donor', 'Food', 'Hunger spot', 'Vehicle', 'Safe until', 'Token usage', ''], s.opportunities.map((o) => tr(o.id, h('span', {}, tag(o.status), ' ', o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting')), o.donor_name, itemText(o.actual || o.estimated), o.spot_name || 'Not decided', vehicleCell(o, s.live.jobs[o.id]), fmt(o.safe_until), tokens(o.cost), small('Open', () => review(o, t))))) : h('section', { class: 'card' }, h('p', {}, 'No food requests yet.'))],
   donors: (s, t) => [h('div', { class: 'row' }, h('p', { class: 'soft grow' }, 'Passwords are never shown. A setup code lets a donor choose their own.'), h('button', { onclick: () => editDonor({}, t.act) }, 'Add a donor')),
     table(['ID', 'Name', 'Address', 'Contact', 'Status', 'Added by', 'Password', ''], s.donors.map((x) => tr(x.id, x.name, place(x), [x.contact_name, x.phone].filter(Boolean).join(', '), tag(x.status), addedBy(x), x.has_password ? 'Set' : 'Not set', h('div', { class: 'row' }, small('Edit', () => editDonor(x, t.act)), small('Setup code', () => setupCode(x, 'donor-code', t.act)),
       x.status === 'Approved' ? small('Suspend', () => t.tryAct('donor-status', { id: x.id, status: 'Requested' }), 'danger') : small('Approve', () => t.tryAct('donor-status', { id: x.id, status: 'Approved' }))))))],
   spots: (s, t) => [h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => editSpot({}, t.act) }, 'Add a hunger spot')),
     table(['ID', 'Name', 'Address', '#People', 'Contact', 'Status', 'Added by', ''], s.spots.map((x) => { const next = { Requested: 'In-Progress', Pending: 'In-Progress', Rejected: 'In-Progress', 'In-Progress': 'Approved', Approved: 'Requested' }[x.status]; return tr(x.id, x.name, place(x), { num: x.people }, [x.contact_name, x.phone].filter(Boolean).join(', '), tag(x.status), addedBy(x), h('div', { class: 'row' }, small('Edit', () => editSpot(x, t.act)), small({ 'In-Progress': 'Start checking', Approved: 'Approve', Requested: 'Suspend' }[next], () => t.tryAct('spot-status', { id: x.id, status: next })))); }))],
   vehicles: (s, t) => [h('div', { class: 'row' }, h('p', { class: 'soft grow' }, 'Passwords are never shown. A setup code lets a driver choose their own.'), h('button', { onclick: () => editVehicle({}, t.act) }, 'Add a vehicle')),
-    table(['Vehicle', 'Driver', 'Phone', 'Now', 'Last pincode', 'Added by', 'Password', ''], s.vehicles.map((x) => tr(x.vehicle_number, x.driver, x.phone, x.busy ? 'On a job' : x.available ? 'Free' : 'Not available', x.last_pincode || 'Not known', addedBy(x), x.has_password ? 'Set' : 'Not set', h('div', { class: 'row' }, small('Edit', () => editVehicle(x, t.act)), small('Setup code', () => setupCode(x, 'driver-code', t.act))))))],
+    table(['Vehicle', 'Driver', 'Phone', 'Now', 'Live location', 'Last pincode', 'Added by', 'Password', ''], s.vehicles.map((x) => tr(x.vehicle_number, x.driver, x.phone, x.busy ? 'On a job' : x.available ? 'Free' : 'Not available', whereabouts(s.live.vehicles[x.id]) || 'Not shared', x.last_pincode || 'Not known', addedBy(x), x.has_password ? 'Set' : 'Not set', h('div', { class: 'row' }, small('Edit', () => editVehicle(x, t.act)), small('Setup code', () => setupCode(x, 'driver-code', t.act))))))],
   distances: (s, t) => [h('section', { class: 'card' }, h('p', {}, 'The agent uses these to find the nearest hunger spot and to check that food arrives in time. Starter estimates are approximate: please correct them.'),
     form([h('div', { class: 'fields' }, field('From pincode', 'a', { required: true, pattern: '\\d{6}' }), field('To pincode', 'b', { required: true, pattern: '\\d{6}' }), field('Distance in km', 'km', { type: 'number', min: 0.1, step: 'any', required: true }))], 'Save distance', async (f, el) => { document.activeElement.blur(); await t.act('distance-save', f); el.reset(); })),
   table(['From', 'To', '#Km', 'Source'], s.distances.map((x) => tr(x.a, x.b, { num: x.km }, x.source)))],
@@ -124,7 +128,7 @@ const views = {
 const TABS = [['approvals', 'Approvals'], ['opportunities', 'Opportunities'], ['donors', 'Donors'], ['spots', 'Hunger spots'], ['vehicles', 'Vehicles and drivers'], ['distances', 'Distances'], ['costs', 'Costs'], ['logs', 'Logs'], ['account', 'Account']];
 
 start({
-  role: 'admin', title: 'NGO admin', userLabel: 'Username', who: () => 'Signed in as admin',
+  role: 'admin', title: 'NGO admin', watches: () => ['opportunities', 'vehicles'].includes(tab), userLabel: 'Username', who: () => 'Signed in as admin',
   view(main, s, t) {
     const count = s.approvals.filter((a) => a.status === 'open').length + s.donors.filter((x) => ['Requested', 'Pending'].includes(x.status)).length + s.spots.filter(waiting).length;
     const alerts = s.alerts.open_problems + s.alerts.new_errors;

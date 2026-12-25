@@ -14,6 +14,7 @@
     "mismatch_percent": 25,
     "nearby_km": 10,
     "average_speed_kmh": 20,
-    "loading_minutes": 15
+    "loading_minutes": 15,
+    "live_location_minutes": 10
   }
 }

@@ -1,5 +1,6 @@
 // The tables and the starting records. Works with any database that has prepare, exec and tx.
 import { hashPassword, newToken } from './auth.js';
+import { CENTRES, roughKm } from './geo.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS admins (username TEXT PRIMARY KEY, pass_hash TEXT NOT NULL, is_default INTEGER DEFAULT 0);
@@ -58,19 +59,6 @@ CREATE INDEX IF NOT EXISTS opps_by_vehicle ON opportunities (vehicle_id);
 INSERT OR IGNORE INTO meta VALUES ('version', '1');
 `;
 
-// Approximate area centres, used only to give the pincode distance table starter values.
-// The admin can correct any distance on the Distances tab.
-const CENTRES = {
-  500008: [17.42, 78.37], 500034: [17.415, 78.44], 500033: [17.43, 78.41], 500032: [17.44, 78.35], 500081: [17.45, 78.39],
-  500084: [17.47, 78.36], 500072: [17.49, 78.4], 500016: [17.437, 78.448], 500003: [17.44, 78.5],
-};
-
-function roughKm([la1, lo1], [la2, lo2]) {
-  const kmLat = (la1 - la2) * 111;
-  const kmLon = (lo1 - lo2) * 111 * Math.cos((la1 * Math.PI) / 180);
-  return Math.max(1, Math.round(Math.hypot(kmLat, kmLon) * 1.4)); // 1.4: roads are longer than a straight line
-}
-
 export function initDb(db, { records, adminPassword }) {
   db.exec(SCHEMA);
   db.tx(() => {
@@ -113,6 +101,12 @@ export function initDb(db, { records, adminPassword }) {
     if (!db.prepare("SELECT 1 FROM meta WHERE k='count_details'").get()) {
       db.exec("ALTER TABLE counts ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
       db.prepare("INSERT INTO meta VALUES ('count_details','1')").run();
+    }
+    // The latest live location a driver shares. Only the latest is kept, never a trail.
+    if (!db.prepare("SELECT 1 FROM meta WHERE k='live_location'").get()) {
+      for (const c of ['lat REAL', 'lng REAL', 'accuracy REAL', 'loc_at INTEGER', 'loc_live INTEGER NOT NULL DEFAULT 0', 'sharing INTEGER NOT NULL DEFAULT 0']) db.exec(`ALTER TABLE vehicles ADD COLUMN ${c}`);
+      db.exec('ALTER TABLE opportunities ADD COLUMN drop_eta INTEGER');
+      db.prepare("INSERT INTO meta VALUES ('live_location','1')").run();
     }
   });
 }

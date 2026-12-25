@@ -6,6 +6,7 @@ import { mergeCount, compareCount, UNNAMED } from './count.js';
 import { CHECK, nextCheck, cleanCheck, checkText, badAnswers } from './check.js';
 import { answerQuestion, answerOwnQuestion, namesRecord } from './lookup.js';
 import { createLogs } from './logs.js';
+import { placePosition, roadKm, validPosition } from './geo.js';
 import { matchSpot, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
 export class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
@@ -180,6 +181,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         need(old, 'That vehicle is not on record.', 404);
         run('UPDATE vehicles SET vehicle_number=?,driver=?,phone=?,available=?,last_pincode=? WHERE id=?', ...f, id);
         audit('admin', 'vehicle saved', num);
+        if (old.driver !== f[1]) forgetLocation(id);
         if (old.driver !== f[1]) { // a new driver must not share the old driver's password
           run("UPDATE vehicles SET pass_hash='' WHERE id=?", id);
           quietRun("DELETE FROM sessions WHERE role='driver' AND user_id=?", String(id));
@@ -311,18 +313,84 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     say('donor', o.donor_id, `${id}: I've asked the NGO admin to confirm where this food should go. I'll tell you as soon as it's decided.`, { opp: id });
   }
 
+  // ---------- live location ----------
+  const travel = (d) => (d / rules.average_speed_kmh) * HOUR;
+  const isFresh = (v) => Boolean(v?.loc_at && v.lat !== null && now() - v.loc_at <= rules.live_location_minutes * MIN);
+  const kmFrom = (v, place) => (isFresh(v) ? roadKm([v.lat, v.lng], placePosition(place)) : null);
+  const pickupPlace = (o) => ({ map_link: o.pickup_map, pincode: o.donor_pincode });
+  const dropsOf = (o) => [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,pincode,map_link FROM hunger_spots WHERE id=?', s));
+  const forgetLocation = (id) => run('UPDATE vehicles SET lat=NULL,lng=NULL,accuracy=NULL,loc_at=NULL,loc_live=0,sharing=0 WHERE id=?', id);
+
+  /** Works out the pickup and drop times again from where the vehicle is now. */
+  function retime(id) {
+    const o = getOpp(id), v = o.vehicle_id && one('SELECT * FROM vehicles WHERE id=?', o.vehicle_id);
+    if (!v || !o.hungerspot_id) return;
+    if (o.status === 'Requested') {
+      const p = plan(o, v);
+      if (p.live && p.pickup) setOpp(id, { pickup_eta: Math.round(p.pickup), drop_eta: Math.round(p.arrive) });
+    } else if (o.status === 'In-Progress') {
+      const drops = dropsOf(o);
+      let d = kmFrom(v, drops[0]) ?? km(o.donor_pincode, drops[0].pincode);
+      if (d !== null && drops[1]) { const next = km(drops[0].pincode, drops[1].pincode); d = next === null ? null : d + next; }
+      setOpp(id, { drop_eta: d === null ? null : Math.round(now() + travel(d)) });
+    }
+  }
+
+  /** The driver's own browser sends this, only while the driver has chosen to share. */
+  function shareLocation(vehicleId, b) {
+    const lat = Number(b.lat ?? NaN), lng = Number(b.lng ?? NaN), accuracy = Number(b.accuracy) || null;
+    need(validPosition(lat, lng), 'That location could not be read.');
+    need(!accuracy || accuracy <= 2000, 'Your phone does not have an accurate location yet. Turn on GPS or precise location.');
+    return tx(() => {
+      const v = one('SELECT * FROM vehicles WHERE id=?', Number(vehicleId));
+      if (v.sharing && v.loc_at && now() - v.loc_at < 5000) return;
+      run('UPDATE vehicles SET lat=?,lng=?,accuracy=?,loc_at=?,loc_live=1,sharing=1 WHERE id=?', lat, lng, accuracy, now(), v.id);
+      if (!v.sharing) audit(v.vehicle_number, 'started sharing live location');
+      for (const o of all("SELECT id FROM opportunities WHERE vehicle_id=? AND status IN ('Requested','In-Progress')", v.id)) retime(o.id);
+    });
+  }
+  function stopLocation(vehicleId) {
+    return tx(() => {
+      const v = one('SELECT * FROM vehicles WHERE id=?', Number(vehicleId));
+      if (!v?.sharing) return;
+      forgetLocation(v.id);
+      audit(v.vehicle_number, 'stopped sharing live location');
+    });
+  }
+  const position = (v) => (v?.loc_at && v.lat !== null ? { lat: v.lat, lng: v.lng, at: v.loc_at, fresh: isFresh(v) } : null);
+  /** Where the vehicle on a job is now. Null once the food is delivered, so a donor never sees a driver outside their own pickup. */
+  function jobLocation(o) {
+    if (!o.vehicle_id || !['Requested', 'In-Progress'].includes(o.status)) return null;
+    const v = one('SELECT * FROM vehicles WHERE id=?', o.vehicle_id), p = position(v), open = o.status === 'Requested';
+    const next = open ? pickupPlace(o) : dropsOf(o)[0];
+    return p && { ...p, km: next ? kmFrom(v, next) : null, to: open ? 'the pickup point' : next?.name || 'the hunger spot' };
+  }
+  const jobLocations = (list) => Object.fromEntries(list.map((o) => [o.id, jobLocation(o)]).filter(([, l]) => l));
+  const isLate = (o) => Boolean(['Requested', 'In-Progress'].includes(o.status) && o.drop_eta && o.drop_eta > o.safe_until);
+
+  function whereText(o, role) {
+    if (['Delivered', 'Closed'].includes(o.status)) return `${o.id} ${o.delivered_at ? `was delivered at ${time(o.delivered_at)}` : 'is closed'}.`;
+    if (!o.vehicle_id) return `${o.id}: no vehicle is assigned yet.`;
+    const l = jobLocation(o), num = one('SELECT vehicle_number n FROM vehicles WHERE id=?', o.vehicle_id).n;
+    const who = role === 'driver' ? 'You' : `${o.driver_name} (${num})`, is = role === 'driver' ? 'are' : 'is';
+    const now_ = !l ? `${who} ${is} not sharing a live location.` : !l.fresh ? `The live location has stopped. It was last updated at ${time(l.at)}.`
+      : `${who} ${is} ${l.km === null ? 'on the map' : `about ${l.km} km from ${l.to}`}, updated at ${time(l.at)}.`;
+    return [`${o.id}: ${now_}`, o.status === 'Requested' && o.pickup_eta && `Expected pickup: about ${time(o.pickup_eta)}.`, o.drop_eta && `Expected drop at ${o.spot_name}: about ${time(o.drop_eta)}.`,
+      role !== 'donor' && isLate(o) && `That is after the food's safe until time, ${time(o.safe_until)}.`, role !== 'driver' && l?.fresh && 'The map link is on your page.'].filter(Boolean).join(' ');
+  }
+
   function plan(o, v) {
     const spotPins = [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT pincode FROM hunger_spots WHERE id=?', s).pincode);
-    const toDonor = km(v.last_pincode, o.donor_pincode);
+    const live = kmFrom(v, pickupPlace(o));
+    const toDonor = live ?? km(v.last_pincode, o.donor_pincode);
     // Location unknown: assume the longest distance on record, so the check is never too hopeful.
     const first = toDonor ?? maxKmTo(o.donor_pincode);
     let rest = 0, prev = o.donor_pincode;
     for (const p of spotPins) { const d = km(prev, p); if (d === null) { rest = null; break; } rest += d; prev = p; }
     if (first === null || rest === null) return { v, km: toDonor, pickup: null, inTime: null };
-    const travel = (d) => (d / rules.average_speed_kmh) * HOUR;
     const pickup = Math.max(now() + travel(first), o.food_ready_by);
     const arrive = pickup + rules.loading_minutes * MIN + travel(rest);
-    return { v, km: toDonor, pickup, arrive, inTime: arrive <= o.safe_until };
+    return { v, km: toDonor, live: live !== null, pickup, arrive, inTime: arrive <= o.safe_until };
   }
 
   function assignVehicle(id) {
@@ -330,9 +398,9 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const plans = all('SELECT * FROM vehicles WHERE available=1').filter((v) => !busy(v.id)).map((v) => plan(o, v));
     const ok = plans.filter((p) => p.inTime);
     if (ok.length) {
-      const known = ok.filter((p) => p.km !== null).sort((a, b) => a.km - b.km);
+      const known = ok.filter((p) => p.km !== null).sort((a, b) => Math.max(1, a.km) - Math.max(1, b.km) || b.live - a.live || a.km - b.km); // a pincode is only an area, so a live location wins a tie
       const pick = known[0] || ok[random(ok.length)];
-      return giveVehicle(id, pick.v.id, pick.pickup);
+      return giveVehicle(id, pick.v.id, pick);
     }
     const best = [...plans].sort((a, b) => (a.arrive ?? Infinity) - (b.arrive ?? Infinity)).slice(0, 2);
     raise('vehicle', {
@@ -347,7 +415,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   }
 
   // ---------- step 7: confirmations ----------
-  function giveVehicle(id, vehicleId, eta = null) {
+  function giveVehicle(id, vehicleId, planned = null) {
     const v = one('SELECT * FROM vehicles WHERE id=?', vehicleId);
     need(v, 'That vehicle is not on record.', 404);
     const before = getOpp(id);
@@ -355,14 +423,14 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     need(before.hungerspot_id, 'Choose a hunger spot first.');
     need(v.available && (!busy(v.id) || before.vehicle_id === v.id), 'That vehicle is no longer free.');
     if (before.vehicle_id && before.vehicle_id !== v.id) say('driver', before.vehicle_id, `${id} has been given to another vehicle. You don't need to collect it.`, { opp: id });
-    const pickup = eta ?? plan(before, v).pickup;
-    setOpp(id, { vehicle_id: v.id, driver_name: v.driver, pickup_eta: pickup, ack_due: now() + rules.ack_minutes * MIN, acked_at: null });
+    const p = planned ?? plan(before, v), { pickup } = p;
+    setOpp(id, { vehicle_id: v.id, driver_name: v.driver, pickup_eta: pickup, drop_eta: p.arrive ?? null, ack_due: now() + rules.ack_minutes * MIN, acked_at: null });
     if (before.vehicle_id !== v.id) clearWaiting(id);
     const o = getOpp(id);
     const what = itemText(JSON.parse(o.estimated_count));
     const when = pickup ? `about ${time(pickup)}` : 'time not known yet';
     sayAll(o, {
-      admin: `${id}: ${v.vehicle_number} (${v.driver}) will collect ${what} from ${o.donor_name} (${when}) and deliver to ${o.spot_name}.`,
+      admin: `${id}: ${v.vehicle_number} (${v.driver}) will collect ${what} from ${o.donor_name} (${when}) and deliver to ${o.spot_name}.${p.live ? ` By live location it is about ${p.km} km from the pickup point.` : ''}`,
       donor: `${id}: ${v.driver} will collect your food in ${v.vehicle_number}, ${when}. It is going to ${o.spot_name}.`,
       driver: `New pickup ${id}: collect ${what} from ${o.donor_name}, ${o.pickup_location} (${when}). Deliver to ${o.spot_name} before ${time(o.safe_until)}. Please accept within ${rules.ack_minutes} minutes.`,
     });
@@ -426,6 +494,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       const photos = [...usePhotos(o.id, 'pickup'), ...sent.map((p) => savePhoto(o, 'pickup', p, o.driver_name))];
       setOpp(o.id, { status: 'In-Progress', food_collected: 1, pickedup_at: now(), acked_at: o.acked_at || now(), actual_count: JSON.stringify(items), checklist: JSON.stringify(checklist) });
       run('DELETE FROM counts WHERE opportunity_id=?', o.id);
+      retime(o.id);
       addNote(o, `Food check: ${checkText(checklist)}.`);
       run("UPDATE approvals SET status='resolved', decision='Food was picked up', decided_at=? WHERE opportunity_id=? AND kind='no-ack' AND status='open'", now(), o.id);
       const note = `${o.id} is In-Progress. ${o.driver_name} picked up ${itemText(items)} at ${time(now())}.`;
@@ -567,7 +636,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       if (e.type === 'spots') {
         setSpots(o, e.ids);
         if (o.status === 'Requested') assignVehicle(o.id);
-        else { const n = getOpp(o.id); sayAll(o, { donor: `${o.id}: your food is now going to ${n.spot_name}.`, driver: `${o.id}: deliver to ${n.spot_name} instead. The new address is on your job.` }); }
+        else { retime(o.id); const n = getOpp(o.id); sayAll(o, { donor: `${o.id}: your food is now going to ${n.spot_name}.`, driver: `${o.id}: deliver to ${n.spot_name} instead. The new address is on your job.` }); }
       } else if (e.type === 'vehicle') giveVehicle(o.id, e.id);
       else if (e.type === 'retry-vehicle') assignVehicle(o.id);
       else if (e.type === 'block') { setOpp(o.id, { blocked: 1 }); say('driver', o.vehicle_id ?? 0, `${o.id}: the NGO admin says not to deliver this food. Please contact the admin.`, { opp: o.id }); }
@@ -668,6 +737,10 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         run("UPDATE meta SET v=? WHERE k='last_weekly'", String(now()));
         sayAdmin(weeklyText());
       }
+      // A location that stops coming is no longer shown as live, and is deleted after a day.
+      const quietSince = now() - rules.live_location_minutes * MIN;
+      if (one('SELECT 1 FROM vehicles WHERE loc_live=1 AND loc_at<?', quietSince)) run('UPDATE vehicles SET loc_live=0 WHERE loc_live=1 AND loc_at<?', quietSince);
+      for (const v of all('SELECT id FROM vehicles WHERE loc_at<?', now() - DAY)) forgetLocation(v.id);
       quietRun('DELETE FROM sessions WHERE expires_at<?', now());
       quietRun('DELETE FROM tries WHERE until<?', now());
     });
@@ -687,9 +760,9 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   }
 
   const HELP = {
-    donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "driver\'s phone number", "my past requests" or "how much did I donate this month". If something is wrong, tell me the problem and I\'ll send it to the NGO admin.',
-    driver: 'I can show your current job, record that you accept it, compare the food you collect with the donor\'s estimate, and record your pickup and delivery. When you collect the food, tell me the amounts, for example "collected 25 kg rice and 10 kg dal" or "same as estimated", answer the food check, and send a photo with the photo button. When you have handed it over, say "delivered" and send a photo. You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday". If something is wrong, tell me the problem and I\'ll send it to the NGO admin.',
-    admin: 'I can answer questions about the records, add donors, hunger spots and drivers, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "phone of DN4", "which drivers are free", "add a hunger spot", "add a driver", "what is pending", "status OPP0001" or "any errors or problems".',
+    donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "driver\'s phone number", "where is the driver", "my past requests" or "how much did I donate this month". If something is wrong, tell me the problem and I\'ll send it to the NGO admin.',
+    driver: 'I can show your current job, record that you accept it, compare the food you collect with the donor\'s estimate, and record your pickup and delivery. When you collect the food, tell me the amounts, for example "collected 25 kg rice and 10 kg dal" or "same as estimated", answer the food check, and send a photo with the photo button. When you have handed it over, say "delivered" and send a photo. You can also ask about your current and past jobs, for example "where do I deliver", "when will I reach", "my past jobs" or "what did I deliver yesterday". If something is wrong, tell me the problem and I\'ll send it to the NGO admin.',
+    admin: 'I can answer questions about the records, add donors, hunger spots and drivers, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "phone of DN4", "which drivers are free", "where are the vehicles", "add a hunger spot", "add a driver", "what is pending", "status OPP0001" or "any errors or problems".',
   };
   const OUT_OF_SCOPE = 'I can only help with food rescue, so I can\'t answer that.';
   const statusLine = (o) => `${o.id}: ${o.status}. ${itemText(JSON.parse(o.actual_count || o.estimated_count))} from ${o.donor_name}${o.spot_name ? ` to ${o.spot_name}` : ', hunger spot not decided yet'}${o.driver_name ? `, ${o.driver_name}` : ''}.${openHolds(o.id).length ? ' Waiting for the NGO admin.' : ''}`;
@@ -718,6 +791,11 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       if (!askedBefore) return { pending: true, text: `To arrange the pickup I still need: ${r.missing.join('; ')}.` };
       if (!draft.escalated) escalateDraft(userId, 'I asked the donor once and some details are still missing.');
       return { pending: true, text: `Some details are still missing: ${r.missing.join('; ')}. I've sent your request to the NGO admin. You can still send the details here.` };
+    }
+    if (p.intent === 'where') {
+      const mine = p.opportunity_id ? all('SELECT * FROM opportunities WHERE donor_id=? AND id=?', userId, p.opportunity_id) : all("SELECT * FROM opportunities WHERE donor_id=? AND status IN ('Requested','In-Progress') ORDER BY n DESC LIMIT 5", userId);
+      if (!mine.length) return { text: p.opportunity_id ? `I can't find ${p.opportunity_id} among your requests.` : 'You have no pickup under way right now.' };
+      return { opp: mine[0].id, text: mine.map((o) => whereText(o, 'donor')).join('\n') };
     }
     if (p.intent === 'query' && p.query) return answerOwnQuestion({ ...p.query, mention: p.query.mention || p.opportunity_id }, { role: 'donor', rows: ownRecords('donor', userId), clock });
     if (p.intent === 'status') {
@@ -864,6 +942,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     if (p.intent === 'query' && p.query && !added) return answerOwnQuestion({ ...p.query, mention: p.query.mention || p.opportunity_id }, { role: 'driver', rows: ownRecords('driver', userId), clock });
     if (p.intent === 'compare' && !added) return compareChat(userId, p);
     if (!o) return { text: 'You have no job right now. I\'ll message you when a pickup is assigned.' };
+    if (p.intent === 'where' && !added) return { opp: o.id, text: `${whereText(o, 'driver')}${jobLocation(o)?.fresh ? '' : ' To share it, choose "Share my live location" at the top of your page.'}` };
     const count = countOf(o);
     const open = o.status === 'Requested';
     // A photo with other words, such as "here it is", is just a photo.
@@ -1044,13 +1123,34 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return { ...r, text: q.text, actions: [...(r.actions || []), ...q.actions] };
   }
 
+  function namedVehicle(text) {
+    const squeezed = text.toUpperCase().replace(/[^A-Z0-9]/g, ''), words = ` ${normName(text)} `;
+    return all('SELECT * FROM vehicles').find((v) => squeezed.includes(v.vehicle_number) || words.includes(` ${normName(v.driver)} `));
+  }
+  function whereAdmin(o, text) {
+    const v = namedVehicle(text);
+    if (v) {
+      const job = jobOf(v.id), p = position(v);
+      if (job) return { opp: job.id, text: whereText(job, 'admin') };
+      return { text: !p ? `${v.driver} (${v.vehicle_number}) is not sharing a live location. Last known pincode: ${v.last_pincode || 'not known'}.` : `${v.driver} (${v.vehicle_number}) has no job now. ${p.fresh ? 'The live location was updated' : 'The live location has stopped. It was last updated'} at ${time(p.at)}.`, actions: p ? [{ type: 'tab', tab: 'vehicles', label: 'Open vehicles' }] : [] };
+    }
+    if (o) return { opp: o.id, text: whereText(o, 'admin') };
+    const jobs = all("SELECT * FROM opportunities WHERE vehicle_id IS NOT NULL AND status IN ('Requested','In-Progress') ORDER BY n DESC LIMIT 10");
+    const free = all('SELECT * FROM vehicles').filter((x) => isFresh(x) && !busy(x.id));
+    const lines = [...jobs.map((x) => whereText(x, 'admin')), ...(free.length ? [`Free and sharing a live location: ${free.map((x) => `${x.driver} (${x.vehicle_number})`).join(', ')}.`] : [])];
+    return { text: lines.join('\n') || 'No vehicle is on a job or sharing a live location now.', actions: [{ type: 'tab', tab: 'vehicles', label: 'Open vehicles' }] };
+  }
+
   function adminAnswer(p, about, text) {
     const id = p.opportunity_id || about || null;
     const o = id ? one('SELECT * FROM opportunities WHERE id=?', id) : null;
     if (id && !o && ['status', 'close', 'cost'].includes(p.intent)) return { text: `${id} is not on record.` };
     const at = { opp: o?.id };
     switch (p.intent) {
-      case 'query': return answerQuestion(p.query || { text }, { data: records(), clock, about });
+      case 'where': return whereAdmin(o, text);
+      case 'query':
+        if (/^\s*where(?:'?s|\s+is)\b/i.test(text) && namedVehicle(text)) return whereAdmin(null, text);
+        return answerQuestion(p.query || { text }, { data: records(), clock, about });
       case 'pending': {
         const a = all("SELECT * FROM approvals WHERE status='open' ORDER BY id");
         const d = all("SELECT id,name FROM donors WHERE status IN ('Requested','Pending')");
@@ -1133,21 +1233,23 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     id: o.id, status: o.status, donor_name: o.donor_name, pickup_location: o.pickup_location, pickup_map: o.pickup_map, spot_name: o.spot_name,
     vehicle_number: o.vehicle_id ? one('SELECT vehicle_number n FROM vehicles WHERE id=?', o.vehicle_id)?.n : null, driver_name: o.driver_name,
     estimated: JSON.parse(o.estimated_count), actual: o.actual_count ? JSON.parse(o.actual_count) : null, ready_by: o.food_ready_by, safe_until: o.safe_until,
-    pickup_eta: o.pickup_eta, acked_at: o.acked_at, pickedup_at: o.pickedup_at, delivered_at: o.delivered_at, closed_at: o.closed_at, created_at: o.created_at,
+    pickup_eta: o.pickup_eta, drop_eta: o.drop_eta, late: isLate(o), acked_at: o.acked_at, pickedup_at: o.pickedup_at, delivered_at: o.delivered_at, closed_at: o.closed_at, created_at: o.created_at,
     people_fed: o.people_fed_confirmed, photos: photosOf(o.id), waiting: openHolds(o.id).length > 0, blocked: Boolean(o.blocked),
   });
 
   function donorState(id) {
     const d = one('SELECT id,name,address,pincode FROM donors WHERE id=?', id);
     const draft = one('SELECT duplicate_of FROM drafts WHERE donor_id=?', id);
-    return { me: d, opportunities: all('SELECT * FROM opportunities WHERE donor_id=? ORDER BY n DESC', id).map(view), duplicate_of: draft?.duplicate_of || null, messages: messagesFor('donor', id) };
+    const mine = all('SELECT * FROM opportunities WHERE donor_id=? ORDER BY n DESC', id);
+    return { me: d, opportunities: mine.map(view), live: jobLocations(mine), duplicate_of: draft?.duplicate_of || null, messages: messagesFor('donor', id) };
   }
   function driverState(id) {
-    const v = one('SELECT id,vehicle_number,driver FROM vehicles WHERE id=?', Number(id));
-    const jobs = all('SELECT * FROM opportunities WHERE vehicle_id=? ORDER BY n DESC LIMIT 30', Number(id)).map((o) => ({
+    const v = one('SELECT id,vehicle_number,driver,sharing FROM vehicles WHERE id=?', Number(id));
+    const mine = all('SELECT * FROM opportunities WHERE vehicle_id=? ORDER BY n DESC LIMIT 30', Number(id));
+    const jobs = mine.map((o) => ({
       ...view(o), counted: o.status === 'Requested' ? countOf(o) : null, waiting_photos: waitingPhotos(o.id).length, drops: [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,address,pincode,map_link,contact_name,phone FROM hunger_spots WHERE id=?', s)),
     }));
-    return { me: v, jobs, messages: messagesFor('driver', id) };
+    return { me: v, jobs, live: jobLocations(mine), messages: messagesFor('driver', id) };
   }
   function adminState() {
     return {
@@ -1159,6 +1261,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       vehicles: all('SELECT id,vehicle_number,driver,phone,available,last_pincode, length(pass_hash)>0 AS has_password, created_by FROM vehicles ORDER BY id').map((v) => ({ ...v, busy: busy(v.id) })),
       distances: all('SELECT * FROM distances ORDER BY a,b'),
       opportunities: all('SELECT * FROM opportunities ORDER BY n DESC').map((o) => ({ ...view(o), donor_id: o.donor_id, spot_people: o.spot_people, notes: o.notes, proof_status: o.proof_status, closure_reason: o.closure_reason, duplicate_of: o.duplicate_of, people_estimated: o.people_fed_estimated, food_now: available(JSON.parse(o.actual_count || o.estimated_count)), proof_missing: proofGaps(o), cost: costOf(o.id) })),
+      live: { jobs: jobLocations(all("SELECT * FROM opportunities WHERE status IN ('Requested','In-Progress')")), vehicles: Object.fromEntries(all('SELECT * FROM vehicles').map((v) => [v.id, position(v)]).filter(([, p]) => p)) },
       totals: totals(), messages: messagesFor('admin', 'admin'),
     };
   }
@@ -1219,7 +1322,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     submitRequest, answerDuplicate, acknowledge, pickup, deliver, saveDonor, setDonorStatus, donorSetupCode, saveSpot, setSpotStatus,
     saveVehicle, driverSetupCode, driverSetPassword, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText,
     sendWeekly: () => sayAdmin(weeklyText()),
-    safeTick, record: logs.record, signInProblem, logsView: logs.view, markChecked: logs.markChecked,
+    shareLocation, stopLocation, safeTick, record: logs.record, signInProblem, logsView: logs.view, markChecked: logs.markChecked,
     report: (role, me, b) => tx(() => { const { ref, opp } = logs.report(role, me, b); say(role, me, `Your problem is with the NGO admin as ${ref}. The answer will appear here.`, { opp }); return { ref }; }),
     resolveIssue: (id, note) => tx(() => { logs.resolve(id, note); audit('admin', 'problem resolved', `P${Number(id)}`); }),
   };

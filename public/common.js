@@ -20,6 +20,8 @@ export const tag = (text) => h('span', { class: `tag ${text}` }, text);
 export const itemText = (items) => (items || []).map((i) => `${i.quantity} ${i.unit === 'KG' ? 'kg' : i.unit === 'G' ? 'g' : i.unit.toLowerCase()} ${i.food_item}`).join(', ') || 'Not recorded';
 export const safeLink = (url, text) => (/^https?:\/\//i.test(url || '') ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text) : null);
 export const photoRow = (photos) => (photos?.length ? h('div', { class: 'photos' }, photos.map((p) => { const id = p.id || p; return h('a', { href: `/photo/${id}`, target: '_blank' }, h('img', { src: `/photo/${id}`, alt: p.stage ? `${p.stage} photo` : 'Photo of the food', loading: 'lazy' })); })) : null);
+/** Where a vehicle is, from the live location its driver shares. */
+export const whereabouts = (l, short) => l && h('span', {}, short && l.fresh ? `${l.km === null ? 'Live' : `${l.km} km away`}, ${new Date(l.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })} ` : !l.fresh ? `Live location stopped. Last updated ${fmt(l.at)} ` : `${l.km === null || l.km === undefined ? 'Live location,' : `About ${l.km} km from ${l.to},`} updated ${fmt(l.at)} `, safeLink(`https://maps.google.com/?q=${l.lat},${l.lng}`, short ? 'Map' : 'See on map'));
 export const facts = (rows) => h('dl', {}, rows.filter((r) => r && r[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 
 export async function api(role, action, data) {
@@ -129,7 +131,7 @@ function reportProblem(state, act) {
 }
 
 /** Signs in, then keeps the page up to date. */
-export function start({ role, title, photos = false, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
+export function start({ role, title, photos = false, watches = () => true, onSignOut = () => {}, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
   const app = document.getElementById('app');
   let state = null, shell = null, timer = null, voice = null;
 
@@ -144,7 +146,7 @@ export function start({ role, title, photos = false, userLabel, userProps = {}, 
   addEventListener('unhandledrejection', (e) => pageError(e.reason));
 
   function signIn(message) {
-    clearInterval(timer); voice?.cancel(); voice = shell = state = null;
+    onSignOut(); clearInterval(timer); voice?.cancel(); voice = shell = state = null;
     document.querySelectorAll('dialog').forEach((d) => d.close());
     app.replaceChildren(h('main', { class: 'gate' }, h('h1', {}, title), message && h('p', { class: 'ok' }, message),
       h('section', { class: 'card' }, h('h2', {}, 'Sign in'), form([field(userLabel, 'user', { required: true, autocomplete: 'username', ...userProps }), field('Password', 'password', { type: 'password', required: true, autocomplete: 'current-password' })], 'Sign in', async (f) => { await api(role, 'login', f); await open(); })),
@@ -180,7 +182,8 @@ export function start({ role, title, photos = false, userLabel, userProps = {}, 
   function draw() {
     shell.name.textContent = who(state);
     const { messages, v: _, ...rest } = state;
-    const key = JSON.stringify(rest);
+    // Live locations change often. A tab that does not show them is left alone.
+    const key = JSON.stringify(rest, (k, v) => (['live', 'pickup_eta', 'drop_eta', 'late'].includes(k) && !watches() ? undefined : v));
     // Leave the page alone while someone is typing in it.
     const typing = shell.main.contains(document.activeElement) && document.activeElement.matches('input,select,textarea');
     if (key !== shell.last && !typing) { shell.last = key; view(shell.main, state, { act, tryAct, redraw }); }

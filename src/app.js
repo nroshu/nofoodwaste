@@ -26,6 +26,8 @@ export function createApp({ agent, log = console }) {
     },
     driver: {
       report: (me, b) => agent.report('driver', me, b),
+      location: (me, b) => agent.shareLocation(me, b),
+      'location-stop': (me) => agent.stopLocation(me),
       'page-error': pageError('driver'),
       ack: (me, b) => agent.acknowledge(me, String(b.id)),
       pickup: (me, b) => agent.pickup(me, b),
@@ -110,7 +112,12 @@ export function createApp({ agent, log = console }) {
         return send(200, null, { 'Set-Cookie': cookie(role, t, 8 * 3600) });
       } catch (e) { if (e.status === 401) { agent.addTry(account); agent.addTry(`ip:${ip}`); } if (e instanceof UserError) agent.signInProblem(role, b.user, e.message); throw e; }
     }
-    if (action === 'logout') { agent.logout(token); return send(200, null, { 'Set-Cookie': cookie(role, '', 0) }); }
+    if (action === 'logout') {
+      const out = role === 'driver' && agent.session(role, token);
+      if (out) agent.stopLocation(out);
+      agent.logout(token);
+      return send(200, null, { 'Set-Cookie': cookie(role, '', 0) });
+    }
     const open = { donor: { register: agent.registerDonor, 'set-password': agent.donorSetPassword }, driver: { 'set-password': agent.driverSetPassword } }[role];
     if (open && Object.hasOwn(open, action)) {
       const key = `${role} ${action}:${ip}`;

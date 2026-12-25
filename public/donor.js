@@ -1,9 +1,15 @@
-import { h, api, start, form, field, dialog, requestForm, tag, facts, fmt, itemText, photoRow, newPassword, setPassword } from './common.js';
+import { currentPosition } from './location.js';
+import { h, api, start, form, field, dialog, requestForm, tag, facts, fmt, whereabouts, itemText, photoRow, newPassword, setPassword } from './common.js';
 
 function register(done) {
+  const map = field('Google Maps link', 'map_link', { type: 'url' }), note = h('p', { class: 'soft' }, 'Use this only if you are at the pickup place now. It helps the driver find you.');
+  const here = h('button', { type: 'button', class: 'small', onclick: async () => {
+    here.disabled = true; note.textContent = 'Finding your location.';
+    try { const p = await currentPosition(); map.querySelector('input').value = `https://maps.google.com/?q=${p.lat.toFixed(6)},${p.lng.toFixed(6)}`; note.textContent = 'Your current location is filled in.'; } catch (e) { note.textContent = e.message; } finally { here.disabled = false; }
+  } }, 'Use my current location');
   const d = dialog('Register as a donor', form([h('div', { class: 'fields' },
     field('Organisation name', 'name', { required: true, maxLength: 120 }), field('Address', 'address', { required: true, maxLength: 300 }),
-    field('Pincode', 'pincode', { required: true, pattern: '\\d{6}', inputMode: 'numeric', title: '6 digits' }), field('Google Maps link', 'map_link', { type: 'url' }),
+    field('Pincode', 'pincode', { required: true, pattern: '\\d{6}', inputMode: 'numeric', title: '6 digits' }), h('div', {}, map, here, note),
     field('Contact person', 'contact_name', { maxLength: 80 }), field('Phone', 'phone', { type: 'tel', required: true, maxLength: 20 }), newPassword())], 'Send registration', async (f) => {
     const { id } = await api('donor', 'register', f);
     d.close();
@@ -31,7 +37,7 @@ start({
       ...(s.opportunities.length ? s.opportunities.map((o) => h('section', { class: 'card' },
         h('div', { class: 'row' }, h('h3', { class: 'grow' }, o.id), o.waiting && h('span', { class: 'tag Waiting' }, 'With the NGO admin'), tag(o.status)),
         facts([['Food', itemText(o.actual || o.estimated)], ['Safe until', fmt(o.safe_until)], ['Going to', o.spot_name || 'Not decided yet'],
-          ['Collected by', o.driver_name ? `${o.driver_name}, ${o.vehicle_number}` : 'Not assigned yet'], !o.pickedup_at && o.pickup_eta && ['Pickup expected', fmt(o.pickup_eta)],
+          ['Collected by', o.driver_name ? `${o.driver_name}, ${o.vehicle_number}` : 'Not assigned yet'], s.live[o.id] && ['Vehicle now', whereabouts(s.live[o.id])], !o.pickedup_at && o.pickup_eta && ['Pickup expected', `About ${fmt(o.pickup_eta)}`], !o.delivered_at && o.drop_eta && ['Drop expected', `About ${fmt(o.drop_eta)}`],
           o.pickedup_at && ['Picked up', fmt(o.pickedup_at)], o.delivered_at && ['Delivered', fmt(o.delivered_at)], o.people_fed && ['People fed', String(o.people_fed)]]), photoRow(o.photos)))
         : [h('section', { class: 'card' }, h('p', {}, 'No pickups yet. Ask for one here, or describe your surplus food in the chat.'))]));
   },

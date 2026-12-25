@@ -12,6 +12,7 @@ import { mergeCount } from '../src/count.js';
 import { readCheck } from '../src/check.js';
 import { createAgent } from '../src/agent.js';
 import { createApp } from '../src/app.js';
+import { linkPosition, roadKm } from '../src/geo.js';
 import { spokenText } from '../public/speech.js';
 import { band, matchSpot, mismatchPercent } from '../src/rules.js';
 
@@ -600,6 +601,84 @@ test('voice to text: spoken amounts, times and record numbers can be read', () =
   const r = readWithPatterns({ role: 'donor', text: spokenText('twenty five kg biryani and ten kilos dal ready by two pm safe until six pm'), now: NOON, clock: zone });
   assert.deepEqual([r.intent, r.items.map((i) => [i.quantity, i.unit])], ['request', [[25, 'KG'], [10, 'KG']]]);
   assert.ok(r.ready_by && r.safe_until);
+});
+
+test('live location: assignment, times, and who can see it', async () => {
+  const w = await world();
+  const d3 = await w.donor('DN3'), d5 = await w.donor('DN5');
+  const [far, near] = await Promise.all((await w.admin('state')).vehicles.slice(0, 2).map((v) => w.driverOf({ driver_name: v.driver, vehicle_number: v.vehicle_number })));
+  assert.equal((await far('location', { lat: 17.6, lng: 78.6, accuracy: 20 })).code, 200);
+  assert.equal((await near('location', { lat: 17.431, lng: 78.412, accuracy: 20 })).code, 200);
+  for (const bad of [{ lat: 'x', lng: 1 }, { lat: 100, lng: 78 }, {}, { lat: null, lng: null }, { lat: 17, lng: 78, accuracy: 9000 }]) assert.equal((await near('location', bad)).code, 400);
+  assert.equal((await d3('location', { lat: 17, lng: 78 })).code, 404);
+  // The nearest live vehicle is chosen.
+  const { id } = await d3('request', { items: [{ food_item: 'Rice', quantity: 25, unit: 'KG' }], ready_by: NOON, safe_until: NOON + 6 * H });
+  let o = await w.opp(id);
+  assert.equal(o.vehicle_number, 'TS00ZZ1002');
+  assert.match((await w.admin('state')).messages.map((m) => m.text).join('\n'), /By live location it is about 0\.\d km/);
+  // Only the donor of this pickup sees it, and never the other vehicle.
+  let s = await d3('state');
+  assert.equal(s.live[id].lat, 17.431);
+  assert.ok(s.live[id].fresh);
+  assert.doesNotMatch(JSON.stringify(s), /17\.6|78\.6\b/);
+  assert.doesNotMatch(JSON.stringify(await d5('state')), /17\.431/);
+  assert.doesNotMatch(JSON.stringify(await far('state')), /17\.431/);
+  assert.deepEqual(Object.keys((await w.admin('state')).live.vehicles).length, 2);
+  // Moving away makes the pickup later; coming closer makes it sooner.
+  const first = o.pickup_eta;
+  w.clock.t += 60e3;
+  await near('location', { lat: 17.5, lng: 78.5, accuracy: 20 });
+  o = await w.opp(id);
+  assert.ok(o.pickup_eta > first + 10 * 60e3 && o.drop_eta > o.pickup_eta);
+  // Asked by chat.
+  await d3('chat', { text: 'where is my driver?' });
+  assert.match((await d3('state')).messages.at(-1).text, /about \d+(\.\d)? km from the pickup point.*Expected pickup.*Expected drop/);
+  await near('chat', { text: 'how far do I have to go' });
+  assert.match((await near('state')).messages.at(-1).text, /You are about/);
+  await w.admin('chat', { text: `where is ${o.driver_name}` });
+  assert.match((await w.admin('state')).messages.at(-1).text, /km from the pickup point/);
+  await d5('chat', { text: `where is the driver for ${id}` });
+  assert.match((await d5('state')).messages.at(-1).text, /can't find/);
+  // After pickup the times and distance are for the hunger spot.
+  await near('ack', { id });
+  await near('pickup', { id, items: [{ food_item: 'Rice', quantity: 25, unit: 'KG' }], checklist: GOOD, photos: [PHOTO] });
+  w.clock.t += 60e3;
+  await near('location', { lat: 17.44, lng: 78.42, accuracy: 20 });
+  s = await d3('state');
+  assert.equal(s.live[id].to, (await w.opp(id)).spot_name);
+  assert.ok(s.opportunities[0].drop_eta > w.clock.t);
+  // A location that stops coming is no longer live, and pages are told.
+  w.clock.t += 11 * 60e3;
+  const v = (await d3('state')).v;
+  w.agent.safeTick();
+  s = await d3('state');
+  assert.notEqual(s.v, v);
+  assert.equal(s.live[id].fresh, false);
+  // Once delivered, the donor no longer sees the vehicle.
+  await near('location', { lat: 17.43, lng: 78.41, accuracy: 20 });
+  await near('deliver', { id, photos: [PHOTO] });
+  assert.deepEqual((await d3('state')).live, {});
+  // Stopping or signing out deletes it.
+  await near('location-stop', {});
+  await far('logout', {});
+  assert.deepEqual((await w.admin('state')).live.vehicles, {});
+  assert.equal(w.db.prepare('SELECT count(*) n FROM vehicles WHERE lat IS NOT NULL OR loc_at IS NOT NULL OR sharing=1').get().n, 0);
+  w.close();
+});
+
+test('live location: positions in map links, and wording', () => {
+  assert.deepEqual(linkPosition('https://maps.google.com/?q=17.4300,78.4100'), [17.43, 78.41]);
+  assert.deepEqual(linkPosition('https://www.google.com/maps/place/X/@17.1,78.1,15z/data=!3d17.43!4d78.41'), [17.43, 78.41]);
+  assert.deepEqual(linkPosition('https://maps.google.com/?q=17.43%2C78.41'), [17.43, 78.41]);
+  for (const l of ['https://maps.google.com/?q=Taj+Deccan', 'https://maps.app.goo.gl/abc', '', null, 'https://maps.google.com/?q=170.4300,78.4100']) assert.equal(linkPosition(l), null);
+  assert.ok(Math.abs(roadKm([17.43, 78.41], [17.43, 78.5]) - 13.3) < 0.3);
+  const read = (role, text) => readWithPatterns({ role, text, now: NOON, clock: zone }).intent;
+  for (const t of ['where is the driver', 'where is my food', 'when will the driver arrive', 'when will my food be picked up', 'how far is the van', 'track my pickup']) assert.equal(read('donor', t), 'where', t);
+  for (const t of ['who is collecting my food', "driver's phone number", 'where is my food going', 'where was my food delivered yesterday', 'when was my last pickup', '20 kg rice, when will you collect it']) assert.notEqual(read('donor', t), 'where', t);
+  for (const t of ['when will I reach', 'how far do I have to go', 'share my live location']) assert.equal(read('driver', t), 'where', t);
+  for (const t of ['where do I deliver', 'where is the pickup', 'what did I deliver yesterday', 'cooked 1 hour ago, held hot']) assert.notEqual(read('driver', t), 'where', t);
+  for (const t of ['where are the vehicles', 'where is OPP0001', 'where is TS00ZZ1001', 'how far is the driver']) assert.equal(read('admin', t), 'where', t);
+  for (const t of ['how far is DN1 from HSP3', 'phone of DN4', 'which drivers are free', 'where is Taj Deccan']) assert.notEqual(read('admin', t), 'where', t);
 });
 
 test('each person sees only what they should', async () => {

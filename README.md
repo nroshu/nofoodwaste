@@ -60,6 +60,16 @@ The **Speak** button in the chat turns spoken English into text in the message b
 - It needs a microphone, permission to use it, and usually an internet connection. In a browser without it, such as Firefox, the button is not shown. The microphone on a phone keyboard works there.
 - "Twenty five kg" becomes "25 kg" and "D N four" becomes "DN4", so that the agent can read them.
 
+## Live location
+
+A driver can choose **Share my live location** on their page. The browser then sends the vehicle's position about every 30 seconds.
+
+- **Choosing a vehicle:** the nearest free vehicle that can deliver in time is chosen. A live location is used if there is one from the last 10 minutes, otherwise the last known pincode.
+- **Times:** each new position updates the expected pickup and drop times. They use a straight line plus 40% and the average speed in `config.json`, not traffic or real roads.
+- **Who sees it:** the NGO admin, and the donor only while that vehicle is on their pickup. Only the latest position is kept. It is deleted when the driver stops sharing or signs out, or after a day.
+- **Limit:** a web page can only send a location while it is open and the phone is awake.
+- **Exact places:** put a Google Maps link that has the position (`?q=17.4300,78.4100`) on a donor or hunger spot. Without one, the centre of the pincode area is used, which can be a few km off.
+
 ## Rules used
 
 The rules come from `my-agent-brief.pdf`. Rules D and E, and the data fields, come from `Food Rescue Agent Revised Brief (v2 draft).pdf`, because the first brief points to them without including them. The limits are in `config.json`.

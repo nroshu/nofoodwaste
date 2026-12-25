@@ -7,7 +7,7 @@ import { HEADERS } from './app.js';
 const PUBLIC = new URL('../public/', import.meta.url);
 const FILES = {
   '/': ['index.html', 'text/html'], '/donor': ['donor.html', 'text/html'], '/admin': ['admin.html', 'text/html'], '/driver': ['driver.html', 'text/html'],
-  '/style.css': ['style.css', 'text/css'], '/common.js': ['common.js', 'text/javascript'], '/speech.js': ['speech.js', 'text/javascript'], '/donor.js': ['donor.js', 'text/javascript'],
+  '/style.css': ['style.css', 'text/css'], '/common.js': ['common.js', 'text/javascript'], '/speech.js': ['speech.js', 'text/javascript'], '/location.js': ['location.js', 'text/javascript'], '/donor.js': ['donor.js', 'text/javascript'],
   '/admin.js': ['admin.js', 'text/javascript'], '/driver.js': ['driver.js', 'text/javascript'],
 };
 
