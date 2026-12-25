@@ -6,7 +6,7 @@ One agent, three pages. Each has its own sign-in, a chat box, and buttons for th
 |---|---|---|
 | Donor | http://localhost:8787/donor | Donor ID and the password the donor chose |
 | NGO admin | http://localhost:8787/admin | `admin` and the `ADMIN_PASSWORD` you set in `.env` |
-| Driver | http://localhost:8787/driver | Complete vehicle number, and a 6-digit PIN from the NGO admin |
+| Driver | http://localhost:8787/driver | Complete vehicle number and the password the driver chose |
 
 ## Start it
 
@@ -16,7 +16,7 @@ One agent, three pages. Each has its own sign-in, a chat box, and buttons for th
 
 Donors DN1 to DN5 are starting records without passwords. On the admin page, open Donors and choose **Setup code**. The donor uses the code once to choose a password. New donors choose a password when they register.
 
-Drivers need a PIN. On the admin page, open Vehicles and drivers and choose **New PIN**. It is shown once, and it replaces any earlier PIN. Adding a vehicle, or changing a driver's name, also gives a new PIN.
+Drivers work the same way: open Vehicles and drivers and choose **Setup code**. On the Driver page, the driver chooses **I have a setup code** and sets a password. Codes work once, for 24 hours. Adding a vehicle, or changing a driver's name, also gives a code, and a name change stops the old driver's password.
 
 ## Connect Claude (optional)
 
@@ -57,7 +57,7 @@ The app runs as one Cloudflare Worker with one Durable Object, which holds the d
 4. Set the admin password, at least 10 characters: `npx.cmd wrangler secret put ADMIN_PASSWORD`. Type it when asked, never in the command. Until this is done the pages open, but nobody can sign in or register.
 5. Optional, to have Claude read the messages: `npx.cmd wrangler secret put ANTHROPIC_API_KEY`
 
-Then sign in at `/admin` on your new address, replace the sample drivers and contacts with your own, and give each driver a PIN.
+Then sign in at `/admin` on your new address, replace the sample drivers and contacts with your own, and give each driver a setup code.
 
 Good to know:
 

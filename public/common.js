@@ -47,6 +47,16 @@ export function dialog(title, ...body) {
   return d;
 }
 
+export const newPassword = () => field('Password, at least 8 characters', 'password', { type: 'password', required: true, minLength: 8, autocomplete: 'new-password' });
+/** For anyone holding a setup code from the NGO admin. */
+export function setPassword(role, idField, done) {
+  const d = dialog('Set your password', h('p', {}, 'Use the setup code the NGO admin gave you.'), form([idField, field('Setup code', 'code', { required: true, autocomplete: 'off', autocapitalize: 'none' }), newPassword()], 'Save password', async (f) => {
+    await api(role, 'set-password', f);
+    d.close();
+    done('Your password is saved. You can sign in now.');
+  }));
+}
+
 const UNITS = [['KG', 'kg'], ['G', 'grams'], 'Pieces', 'Plates', 'Packets', 'Boxes', 'Trays', 'Litres'];
 /** Rows of food items. read() returns them. */
 export function itemRows(start = []) {
@@ -93,7 +103,7 @@ export function photoPicker(label) {
 }
 
 /** Signs in, then keeps the page up to date. */
-export function start({ role, title, userLabel, userProps = {}, passwordLabel = 'Password', signInExtra = () => [], who, view, onAction }) {
+export function start({ role, title, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
   const app = document.getElementById('app');
   let state = null, shell = null, timer = null;
 
@@ -101,7 +111,7 @@ export function start({ role, title, userLabel, userProps = {}, passwordLabel = 
     clearInterval(timer); shell = null; state = null;
     document.querySelectorAll('dialog').forEach((d) => d.close());
     app.replaceChildren(h('main', { class: 'gate' }, h('h1', {}, title), message && h('p', { class: 'ok' }, message),
-      h('section', { class: 'card' }, h('h2', {}, 'Sign in'), form([field(userLabel, 'user', { required: true, autocomplete: 'username', ...userProps }), field(passwordLabel, 'password', { type: 'password', required: true, autocomplete: 'current-password' })], 'Sign in', async (f) => { await api(role, 'login', f); await open(); })),
+      h('section', { class: 'card' }, h('h2', {}, 'Sign in'), form([field(userLabel, 'user', { required: true, autocomplete: 'username', ...userProps }), field('Password', 'password', { type: 'password', required: true, autocomplete: 'current-password' })], 'Sign in', async (f) => { await api(role, 'login', f); await open(); })),
       signInExtra(signIn), h('p', { class: 'soft' }, h('a', { href: '/' }, 'All pages'))));
   }
 

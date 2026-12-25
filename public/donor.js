@@ -1,6 +1,4 @@
-import { h, api, start, form, field, dialog, requestForm, tag, facts, fmt, itemText, photoRow } from './common.js';
-
-const newPassword = (name = 'password') => field('Password, at least 8 characters', name, { type: 'password', required: true, minLength: 8, autocomplete: 'new-password' });
+import { h, api, start, form, field, dialog, requestForm, tag, facts, fmt, itemText, photoRow, newPassword, setPassword } from './common.js';
 
 function register(done) {
   const d = dialog('Register as a donor', form([h('div', { class: 'fields' },
@@ -10,13 +8,6 @@ function register(done) {
     const { id } = await api('donor', 'register', f);
     d.close();
     done(`Your Donor ID is ${id}. Please note it down: you sign in with it. You can sign in after the NGO admin approves your registration.`);
-  }));
-}
-function setPassword(done) {
-  const d = dialog('Set your password', h('p', {}, 'Use the setup code the NGO admin gave you.'), form([field('Donor ID', 'donor_id', { required: true }), field('Setup code', 'code', { required: true, autocomplete: 'off' }), newPassword()], 'Save password', async (f) => {
-    await api('donor', 'set-password', f);
-    d.close();
-    done('Your password is saved. You can sign in now.');
   }));
 }
 
@@ -30,7 +21,7 @@ const request = (act) => {
 
 start({
   role: 'donor', title: 'Donor', userLabel: 'Donor ID', userProps: { placeholder: 'DN1' },
-  signInExtra: (done) => h('section', { class: 'card' }, h('h2', {}, 'New here?'), h('div', { class: 'row' }, h('button', { onclick: () => register(done) }, 'Register as a donor'), h('button', { onclick: () => setPassword(done) }, 'I have a setup code'))),
+  signInExtra: (done) => h('section', { class: 'card' }, h('h2', {}, 'New here?'), h('div', { class: 'row' }, h('button', { onclick: () => register(done) }, 'Register as a donor'), h('button', { onclick: () => setPassword('donor', field('Donor ID', 'donor_id', { required: true }), done) }, 'I have a setup code'))),
   who: (s) => `${s.me.name} (${s.me.id})`,
   view(main, s, { act, tryAct }) {
     main.replaceChildren(

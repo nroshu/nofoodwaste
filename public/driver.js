@@ -1,4 +1,4 @@
-import { h, start, form, field, select, dialog, itemRows, photoPicker, tag, facts, fmt, itemText, photoRow, safeLink } from './common.js';
+import { h, start, form, field, select, dialog, itemRows, photoPicker, tag, facts, fmt, itemText, photoRow, safeLink, setPassword } from './common.js';
 
 const YES_NO = [['', 'Choose'], 'Yes', 'No', 'Unsure'];
 
@@ -28,7 +28,9 @@ const job = (o, { act, tryAct }) => h('section', { class: 'card' },
     o.status === 'In-Progress' && h('button', { class: 'primary', disabled: o.waiting || o.blocked, onclick: () => deliver(o, act) }, 'Confirm delivery')));
 
 start({
-  role: 'driver', title: 'Driver', userLabel: 'Vehicle number', passwordLabel: 'PIN from the NGO admin', userProps: { placeholder: 'TS00ZZ1001', autocapitalize: 'characters' },
+  role: 'driver', title: 'Driver', userLabel: 'Vehicle number', userProps: { placeholder: 'TS00ZZ1001', autocapitalize: 'characters' },
+  signInExtra: (done) => h('section', { class: 'card' }, h('h2', {}, 'First time, or forgot your password?'), h('p', {}, 'Ask the NGO admin for a setup code, then choose your own password.'),
+    h('div', {}, h('button', { onclick: () => setPassword('driver', field('Vehicle number', 'vehicle_number', { required: true, placeholder: 'TS00ZZ1001', autocapitalize: 'characters' }), done) }, 'I have a setup code'))),
   who: (s) => `${s.me.driver} (${s.me.vehicle_number})`,
   view(main, s, tools) {
     const now = s.jobs.filter((o) => ['Requested', 'In-Progress'].includes(o.status));

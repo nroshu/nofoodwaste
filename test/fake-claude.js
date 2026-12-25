@@ -4,7 +4,7 @@ import { readWithPatterns } from '../src/reader.js';
 import { createClock } from '../src/clock.js';
 
 const clock = createClock('Asia/Kolkata');
-export async function fakeClaude() {
+export async function fakeClaude({ now = Date.now } = {}) {
   const seen = [];
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const c of req) raw += c;
@@ -12,7 +12,7 @@ export async function fakeClaude() {
     seen.push({ url: req.url, beta: req.headers['anthropic-beta'], body });
     const role = /The sender is a (\w+)/.exec(body.system)[1];
     const text = /<message>\n([\s\S]*)\n<\/message>/.exec(body.messages[0].content)[1];
-    const r = readWithPatterns({ role, text, now: Date.now(), clock });
+    const r = readWithPatterns({ role, text, now: now(), clock });
     const iso = (ms) => (ms ? clock.isoLocal(ms) : null);
     const fields = { ...r, items: r.items.map((i) => ({ servings: null, ...i })), ready_by: iso(r.ready_by), safe_until: iso(r.safe_until) };
     res.writeHead(200, { 'content-type': 'application/json' });

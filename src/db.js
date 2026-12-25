@@ -68,11 +68,14 @@ export function initDb(db, { records, adminPassword }) {
   db.exec(SCHEMA);
   db.tx(() => {
     if (!db.prepare('SELECT 1 FROM admins').get()) seed(db, records, adminPassword);
-    // Drivers used to sign in with the last 4 digits of the number plate. An empty hash never matches, so each now needs a PIN.
-    if (!db.prepare("SELECT 1 FROM meta WHERE k='driver_pins'").get()) {
+    // Drivers choose their own password with a setup code. Earlier number plate passwords and PINs stop working:
+    // an empty hash never matches. The columns are added here so that new and existing databases take the same path.
+    if (!db.prepare("SELECT 1 FROM meta WHERE k='driver_codes'").get()) {
+      db.exec('ALTER TABLE vehicles ADD COLUMN setup_code_hash TEXT');
+      db.exec('ALTER TABLE vehicles ADD COLUMN setup_code_expires INTEGER');
       db.prepare("UPDATE vehicles SET pass_hash=''").run();
       db.prepare("DELETE FROM sessions WHERE role='driver'").run();
-      db.prepare("INSERT INTO meta VALUES ('driver_pins','1')").run();
+      db.prepare("INSERT INTO meta VALUES ('driver_codes','1')").run();
     }
   });
 }

@@ -1,7 +1,7 @@
 // The food rescue agent: every step in the brief, with the approval points enforced here on the server.
 import { Buffer } from 'node:buffer';
 import { randomInt } from 'node:crypto';
-import { hashPassword, checkPassword, normalizeVehicle, newToken, newPin, sha256 } from './auth.js';
+import { hashPassword, checkPassword, normalizeVehicle, newToken, sha256 } from './auth.js';
 import { matchSpot, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
 export class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
@@ -173,24 +173,36 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         need(old, 'That vehicle is not on record.', 404);
         run('UPDATE vehicles SET vehicle_number=?,driver=?,phone=?,available=?,last_pincode=? WHERE id=?', ...f, id);
         audit('admin', 'vehicle saved', num);
-        if (old.driver !== f[1]) return driverPin(id); // a new driver must not share the old driver's PIN
+        if (old.driver !== f[1]) { // a new driver must not share the old driver's password
+          run("UPDATE vehicles SET pass_hash='' WHERE id=?", id);
+          quietRun("DELETE FROM sessions WHERE role='driver' AND user_id=?", String(id));
+          return driverSetupCode(id);
+        }
         if (old.vehicle_number !== num) run("DELETE FROM sessions WHERE role='driver' AND user_id=?", String(id));
         return {};
       }
       const added = run("INSERT INTO vehicles (vehicle_number,driver,phone,available,last_pincode,pass_hash) VALUES (?,?,?,?,?,'')", ...f);
       audit('admin', 'vehicle saved', num);
-      return driverPin(Number(added.lastInsertRowid));
+      return driverSetupCode(Number(added.lastInsertRowid));
     });
   }
-  /** A new PIN replaces the old one and signs the driver out. Only its hash is kept, so it is shown once. */
-  function driverPin(id) {
+  /** Lets a driver set their own password without the admin ever knowing it. Any current password works until the code is used. */
+  function driverSetupCode(id) {
     const v = one('SELECT * FROM vehicles WHERE id=?', id);
     need(v, 'That vehicle is not on record.', 404);
-    const pin = newPin();
-    run('UPDATE vehicles SET pass_hash=? WHERE id=?', hashPassword(pin), id);
-    run("DELETE FROM sessions WHERE role='driver' AND user_id=?", String(id));
-    audit('admin', 'driver PIN issued', v.vehicle_number);
-    return { pin, vehicle_number: v.vehicle_number, driver: v.driver };
+    const code = newToken(9);
+    run('UPDATE vehicles SET setup_code_hash=?, setup_code_expires=? WHERE id=?', sha256(code), now() + DAY, id);
+    audit('admin', 'driver setup code issued', v.vehicle_number);
+    return { code, vehicle_number: v.vehicle_number, driver: v.driver };
+  }
+  function driverSetPassword({ vehicle_number, code, password }) {
+    const v = one('SELECT * FROM vehicles WHERE vehicle_number=?', normalizeVehicle(vehicle_number));
+    need(v?.setup_code_hash && v.setup_code_expires > now() && v.setup_code_hash === sha256(str(code, 40)), 'That vehicle number and setup code do not match, or the code has expired.');
+    need(String(password || '').length >= 8, 'Use a password of at least 8 characters.');
+    need(normalizeVehicle(password) !== v.vehicle_number, 'Do not use the vehicle number as the password.');
+    run('UPDATE vehicles SET pass_hash=?, setup_code_hash=NULL, setup_code_expires=NULL WHERE id=?', hashPassword(password), v.id);
+    quietRun("DELETE FROM sessions WHERE role='driver' AND user_id=?", String(v.id));
+    audit(v.vehicle_number, 'driver password set');
   }
 
   function saveDistance(b) {
@@ -791,7 +803,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       approvals: all('SELECT * FROM approvals ORDER BY id DESC LIMIT 100').map((a) => ({ ...a, options: JSON.parse(a.options).map((o) => o.label) })),
       donors: all('SELECT id,name,address,pincode,map_link,status,contact_name,phone, pass_hash IS NOT NULL AS has_password FROM donors ORDER BY rowid'),
       spots: all('SELECT * FROM hunger_spots ORDER BY rowid'),
-      vehicles: all('SELECT id,vehicle_number,driver,phone,available,last_pincode, length(pass_hash)>0 AS has_pin FROM vehicles ORDER BY id').map((v) => ({ ...v, busy: busy(v.id) })),
+      vehicles: all('SELECT id,vehicle_number,driver,phone,available,last_pincode, length(pass_hash)>0 AS has_password FROM vehicles ORDER BY id').map((v) => ({ ...v, busy: busy(v.id) })),
       distances: all('SELECT * FROM distances ORDER BY a,b'),
       opportunities: all('SELECT * FROM opportunities ORDER BY n DESC').map((o) => ({ ...view(o), donor_id: o.donor_id, spot_people: o.spot_people, notes: o.notes, proof_status: o.proof_status, closure_reason: o.closure_reason, duplicate_of: o.duplicate_of, people_estimated: o.people_fed_estimated, food_now: available(JSON.parse(o.actual_count || o.estimated_count)), proof_missing: proofGaps(o), cost: costOf(o.id) })),
       totals: totals(), messages: messagesFor('admin', 'admin'),
@@ -845,7 +857,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   return {
     registerDonor, donorSetPassword, tries, addTry, clearTries, login, session, logout, adminPassword, chat, tick, photo, version, donorState, driverState, adminState,
     submitRequest, answerDuplicate, acknowledge, pickup, deliver, saveDonor, setDonorStatus, donorSetupCode, saveSpot, setSpotStatus,
-    saveVehicle, driverPin, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText,
+    saveVehicle, driverSetupCode, driverSetPassword, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText,
     sendWeekly: () => sayAdmin(weeklyText()),
   };
 }

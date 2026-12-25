@@ -50,9 +50,9 @@ async function world({ client = null } = {}) {
   const driverOf = async (o) => {
     const p = person('driver');
     const { id } = (await admin('state')).vehicles.find((x) => x.vehicle_number === o.vehicle_number);
-    const { pin } = await admin('driver-pin', { id });
-    assert.match(pin, /^\d{6}$/);
-    assert.equal((await p('login', { user: o.vehicle_number, password: pin })).code, 200);
+    const { code } = await admin('driver-code', { id });
+    assert.equal((await p('set-password', { vehicle_number: o.vehicle_number, code, password: 'test-pass-1' })).code, 200);
+    assert.equal((await p('login', { user: o.vehicle_number, password: 'test-pass-1' })).code, 200);
     return p;
   };
   const opp = async (id) => (await admin('state')).opportunities.find((o) => o.id === id);
@@ -197,32 +197,55 @@ test('registration: no sign-in before approval, and wrong passwords pause the ac
   w.close();
 });
 
-test('drivers sign in with a PIN that only the admin can issue', async () => {
+test('drivers choose their own password with a code from the admin', async () => {
   const w = await world();
   const p = w.person('driver');
-  assert.equal((await p('login', { user: 'TS00ZZ1001', password: '1001' })).code, 401, 'the number plate is not a password');
-  const { pin } = await w.admin('driver-pin', { id: 1 });
-  assert.equal((await p('login', { user: 'ts00 zz 1001', password: pin })).code, 200);
-  const again = await w.admin('driver-pin', { id: 1 });
-  assert.equal((await p('state')).code, 401, 'a new PIN signs the driver out');
-  assert.equal((await p('login', { user: 'TS00ZZ1001', password: again.pin })).code, 200);
-  const renamed = await w.admin('vehicle-save', { id: 1, vehicle_number: 'TS00ZZ1001', driver: 'New Driver', available: true });
-  assert.match(renamed.pin, /^\d{6}$/);
-  assert.equal((await p('state')).code, 401, 'a new driver name replaces the PIN');
+  const user = 'TS00ZZ1001';
+  const login = async (password, u = user) => (await p('login', { user: u, password })).code;
+  const set = async (code, password, vehicle_number = user) => (await p('set-password', { vehicle_number, code, password })).code;
+  assert.equal(await login('1001'), 401, 'the number plate is not a password');
+  const { code } = await w.admin('driver-code', { id: 1 });
+  assert.equal(await login(code), 401, 'the code is not a password');
+  assert.equal(await set('wrong', 'driver-pass-1'), 400);
+  assert.equal(await set(code, 'driver-pass-1', 'TS00ZZ1002'), 400, 'the code is for one vehicle');
+  assert.equal(await set(code, 'short'), 400);
+  assert.equal(await set(code, 'ts00 zz 1001'), 400);
+  assert.equal(await set(code, 'driver-pass-1', 'ts00 zz 1001'), 200);
+  assert.equal(await set(code, 'driver-pass-2'), 400, 'the code works once');
+  assert.equal(await login('driver-pass-1', 'ts00 zz 1001'), 200);
+
+  const late = await w.admin('driver-code', { id: 1 });
+  assert.equal((await p('state')).code, 200, 'a new code alone changes nothing');
+  w.clock.t += 24 * H + 1;
+  assert.equal(await set(late.code, 'driver-pass-2'), 400, 'the code expires');
+  await w.admin('login', { user: 'admin', password: 'test-admin-1' });
+  assert.equal(await login('driver-pass-1'), 200);
+  const reset = await w.admin('driver-code', { id: 1 });
+  assert.equal(await set(reset.code, 'driver-pass-2'), 200);
+  assert.equal((await p('state')).code, 401, 'a new password signs the driver out');
+  assert.equal(await login('driver-pass-2'), 200);
+
+  const renamed = await w.admin('vehicle-save', { id: 1, vehicle_number: user, driver: 'New Driver', available: true });
+  assert.equal((await p('state')).code, 401);
+  assert.equal(await login('driver-pass-2'), 401, 'the old driver is locked out');
+  assert.equal(await set(renamed.code, 'driver-pass-3'), 200);
   const added = await w.admin('vehicle-save', { vehicle_number: 'TS00ZZ7777', driver: 'Extra', available: true });
-  assert.equal((await p('login', { user: 'TS00ZZ7777', password: added.pin })).code, 200);
+  assert.equal(await set(added.code, 'driver-pass-4', 'TS00ZZ7777'), 200);
   const all = JSON.stringify(await w.admin('state'));
-  assert.ok(![pin, again.pin, renamed.pin, added.pin].some((x) => all.includes(`"${x}"`)));
+  assert.ok(!/pass_hash|setup_code|driver-pass/.test(all));
+  assert.ok(![code, late.code, renamed.code, added.code].some((x) => all.includes(x)));
+  assert.equal((await p('driver-code', { id: 1 })).code, 401, 'only the admin can make codes');
   w.close();
 });
 
-test('an older database loses its number plate passwords', () => {
+test('an older database drops its driver PINs and can use codes', () => {
   const db = nodeDb(':memory:');
   const opts = { records: loadSeed('sample'), adminPassword: 'test-admin-1' };
   initDb(db, opts);
-  db.exec("UPDATE vehicles SET pass_hash='old'; DELETE FROM meta WHERE k='driver_pins'");
+  db.exec("ALTER TABLE vehicles DROP COLUMN setup_code_hash; ALTER TABLE vehicles DROP COLUMN setup_code_expires; UPDATE vehicles SET pass_hash='old'; DELETE FROM meta WHERE k='driver_codes'");
   initDb(db, opts);
-  assert.ok(db.prepare('SELECT pass_hash FROM vehicles').all().every((v) => v.pass_hash === ''));
+  initDb(db, opts);
+  assert.ok(db.prepare('SELECT pass_hash, setup_code_hash FROM vehicles').all().every((v) => v.pass_hash === '' && v.setup_code_hash === null));
 });
 
 test('hunger spot: ratio of 3 or more waits for the admin, who can split it', async () => {
@@ -317,8 +340,9 @@ test('missing details are asked for once, then sent to the admin', async () => {
   w.close();
 });
 
-test('with Claude connected, real token counts are used', async () => {
-  const fake = await fakeClaude();
+test('with Claude connected, real token counts are used', async (t) => {
+  const fake = await fakeClaude({ now: () => NOON });
+  t.after(() => fake.close());
   const w = await world({ client: new Anthropic({ apiKey: 'not-a-real-key', baseURL: fake.url }) });
   const d = await w.donor('DN3');
   await d('chat', { text: '30 kg rice, ready by 1 pm, safe until 6 pm' });
@@ -329,5 +353,5 @@ test('with Claude connected, real token counts are used', async () => {
   assert.equal(o.safe_until, NOON + 6 * H);
   assert.equal(fake.seen[0].body.model, 'claude-opus-5-6');
   assert.match(fake.seen[0].beta, /server-side-fallback/);
-  fake.close(); w.close();
+  w.close();
 });

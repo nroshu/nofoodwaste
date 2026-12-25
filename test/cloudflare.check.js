@@ -49,10 +49,11 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       let o = await opp(id);
       assert.ok(Math.abs(o.safe_until - Date.now() - 24 * H) < 5 * 60e3, 'time read in India time');
       const vehicle = (await admin('state')).vehicles.find((v) => v.vehicle_number === o.vehicle_number);
-      const { pin } = await admin('driver-pin', { id: vehicle.id });
+      const { code } = await admin('driver-code', { id: vehicle.id });
       const v = person('driver');
       assert.equal((await v('login', { user: o.vehicle_number, password: o.vehicle_number.slice(-4) })).code, 401);
-      assert.equal((await v('login', { user: o.vehicle_number, password: pin })).code, 200);
+      assert.equal((await v('set-password', { vehicle_number: o.vehicle_number, code, password: 'test-pass-1' })).code, 200);
+      assert.equal((await v('login', { user: o.vehicle_number, password: 'test-pass-1' })).code, 200);
       await v('chat', { text: 'ok, on my way' });
       const big = `data:image/jpeg;base64,${Buffer.concat([Buffer.from('ffd8ff', 'hex'), Buffer.alloc(4.5e6, 7)]).toString('base64')}`;
       assert.equal((await v('pickup', { id, items: o.estimated, checklist: GOOD, photos: [big] })).code, 200);

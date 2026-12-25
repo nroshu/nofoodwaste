@@ -28,7 +28,7 @@ export function createApp({ agent, log = console }) {
       'spot-save': (_, b) => agent.saveSpot(b),
       'spot-status': (_, b) => agent.setSpotStatus(String(b.id), b.status),
       'vehicle-save': (_, b) => agent.saveVehicle(b),
-      'driver-pin': (_, b) => agent.driverPin(Number(b.id)),
+      'driver-code': (_, b) => agent.driverSetupCode(Number(b.id)),
       'distance-save': (_, b) => agent.saveDistance(b),
       request: (_, b) => agent.submitRequest(String(b.donor_id), b, { creatorType: 'Admin' }),
       close: (_, b) => agent.close(String(b.id), b),
@@ -93,11 +93,12 @@ export function createApp({ agent, log = console }) {
       } catch (e) { if (e.status === 401) { agent.addTry(account); agent.addTry(`ip:${ip}`); } throw e; }
     }
     if (action === 'logout') { agent.logout(token); return send(200, null, { 'Set-Cookie': cookie(role, '', 0) }); }
-    if (role === 'donor' && (action === 'register' || action === 'set-password')) {
-      const key = `${action}:${ip}`;
+    const open = { donor: { register: agent.registerDonor, 'set-password': agent.donorSetPassword }, driver: { 'set-password': agent.driverSetPassword } }[role];
+    if (open && Object.hasOwn(open, action)) {
+      const key = `${role} ${action}:${ip}`;
       if (agent.tries(key) >= 20) throw new UserError(tooMany, 429);
       agent.addTry(key);
-      return send(200, action === 'register' ? agent.registerDonor(b) : agent.donorSetPassword(b));
+      return send(200, open[action](b));
     }
 
     const me = agent.session(role, token);

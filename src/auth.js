@@ -1,6 +1,6 @@
-// Passwords and PINs are stored only as salted scrypt hashes. Session tokens are stored only as SHA-256 hashes.
+// Passwords are stored only as salted scrypt hashes. Session tokens are stored only as SHA-256 hashes.
 import { Buffer } from 'node:buffer';
-import { scryptSync, randomBytes, randomInt, timingSafeEqual, createHash } from 'node:crypto';
+import { scryptSync, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 
 export function hashPassword(password) {
   const salt = randomBytes(16);
@@ -15,6 +15,5 @@ export function checkPassword(password, stored) {
 }
 
 export const newToken = (bytes = 32) => randomBytes(bytes).toString('base64url');
-export const newPin = () => String(randomInt(0, 1000000)).padStart(6, '0');
 export const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
 export const normalizeVehicle = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
