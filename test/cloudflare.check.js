@@ -90,6 +90,7 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       assert.equal(s.donors.find((x) => x.name === 'Chat Kitchen').status, 'Requested');
       const spot = s.spots.find((x) => x.name === 'Chat Shelter');
       assert.deepEqual([spot.people, spot.pincode, spot.phone, spot.status], [40, '500072', '98000 00001', 'Requested']);
+      assert.deepEqual([s.donors[0].created_by, s.donors.find((x) => x.name === 'Chat Kitchen').created_by, s.spots[0].created_by, spot.created_by, s.vehicles[0].created_by], ['admin', 'agent', 'admin', 'agent', 'admin']);
     }),
 
     t.test('drivers have dummy phone numbers', async () => {

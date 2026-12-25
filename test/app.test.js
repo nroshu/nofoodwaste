@@ -324,6 +324,30 @@ test('vehicles without a phone get a dummy number once, and real numbers are kep
   assert.equal(phones()[0], null, 'a number the admin removes stays removed');
 });
 
+test('records show whether the agent or the admin added them', async () => {
+  const w = await world();
+  const place = { name: 'Form Place', address: '1 A Street', pincode: '500034', people: 20 };
+  await w.admin('donor-save', { ...place, created_by: 'agent' });
+  await w.admin('spot-save', place);
+  await w.admin('vehicle-save', { vehicle_number: 'TS00ZZ7777', driver: 'Extra', available: true });
+  await w.person('donor')('register', { ...place, name: 'Self Registered', phone: '98000 00001', password: 'test-pass-1' });
+  for (const text of ['add a donor called Chat Place at 2 B Street 500034', 'skip', 'skip', 'skip', 'yes', 'add a hunger spot called Chat Place at 2 B Street 500034 for 20 people', 'skip', 'skip', 'skip', 'yes']) await w.admin('chat', { text });
+  const by = async () => { const s = await w.admin('state'); return [...s.donors.slice(-3), ...s.spots.slice(-2), ...s.vehicles.slice(-1)].map((x) => x.created_by); };
+  const want = ['admin', 'admin', 'agent', 'admin', 'agent', 'admin'];
+  assert.deepEqual(await by(), want);
+  assert.ok((await w.admin('state')).donors.slice(0, 5).every((x) => x.created_by === 'admin'));
+  await w.admin('donor-save', { ...place, id: 'DN8' });
+  assert.deepEqual(await by(), want, 'editing does not change it');
+  for (const t of ['donors', 'hunger_spots', 'vehicles']) assert.throws(() => w.db.exec(`UPDATE ${t} SET created_by='other'`), /CHECK/);
+
+  // An older database: chat entries are recognised from the agent's messages.
+  for (const t of ['donors', 'hunger_spots', 'vehicles']) w.db.exec(`ALTER TABLE ${t} DROP COLUMN created_by`);
+  w.db.exec("DELETE FROM meta WHERE k='created_by'");
+  initDb(w.db, { records: loadSeed('sample'), adminPassword: 'test-admin-1' });
+  assert.deepEqual(await by(), want);
+  w.close();
+});
+
 test('hunger spot: ratio of 3 or more waits for the admin, who can split it', async () => {
   const w = await world();
   const d = await w.donor('DN3');

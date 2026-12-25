@@ -90,7 +90,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     });
   }
 
-  function saveDonor(b) {
+  /** createdBy is set only here on the server: 'agent' for a chat entry, otherwise 'admin'. Editing never changes it. */
+  function saveDonor(b, createdBy = 'admin') {
     const f = donorFields(b);
     return tx(() => {
       let id = str(b.id, 10);
@@ -99,7 +100,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         run('UPDATE donors SET name=?,address=?,pincode=?,map_link=?,contact_name=?,phone=? WHERE id=?', f.name, f.address, f.pincode, f.map_link, f.contact_name, f.phone, id);
       } else {
         id = nextId('donors', 'DN');
-        run('INSERT INTO donors (id,name,address,pincode,map_link,contact_name,phone,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)', id, f.name, f.address, f.pincode, f.map_link, f.contact_name, f.phone, 'Requested', now());
+        run('INSERT INTO donors (id,name,address,pincode,map_link,contact_name,phone,status,created_at,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)', id, f.name, f.address, f.pincode, f.map_link, f.contact_name, f.phone, 'Requested', now(), createdBy);
       }
       audit('admin', 'donor saved', id);
       return { id };
@@ -133,7 +134,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     audit(d.id, 'donor password set');
   }
 
-  function saveSpot(b) {
+  function saveSpot(b, createdBy = 'admin') {
     const people = Number(b.people);
     need(Number.isInteger(people) && people > 0, 'Enter how many people need food, as a whole number.');
     const f = [required(b.name, 'name', 120), required(b.address, 'address', 300), pin(b.pincode), link(b.map_link), people, str(b.contact_name, 80) || null, str(b.phone, 20) || null];
@@ -144,7 +145,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         run('UPDATE hunger_spots SET name=?,address=?,pincode=?,map_link=?,people=?,contact_name=?,phone=? WHERE id=?', ...f, id);
       } else {
         id = nextId('hunger_spots', 'HSP');
-        run("INSERT INTO hunger_spots (name,address,pincode,map_link,people,contact_name,phone,id,status,record_date) VALUES (?,?,?,?,?,?,?,?,'Requested',?)", ...f, id, clock.date(now()));
+        run("INSERT INTO hunger_spots (name,address,pincode,map_link,people,contact_name,phone,id,status,record_date,created_by) VALUES (?,?,?,?,?,?,?,?,'Requested',?,?)", ...f, id, clock.date(now()), createdBy);
       }
       audit('admin', 'hunger spot saved', id);
       return { id };
@@ -758,11 +759,11 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   function createPlace(a) {
     saveAdding(null);
     if (a.kind === 'donor') {
-      const { id } = saveDonor(a.data);
+      const { id } = saveDonor(a.data, 'agent');
       return { text: `I've created ${a.data.name} as ${id}. It stays in Requested until you approve it. To sign in, the donor needs a setup code to choose a password.`,
         actions: [{ type: 'donor-status', id, status: 'Approved', label: `Approve ${id}` }, { type: 'donor-code', id, label: 'Get a setup code' }] };
     }
-    const { id } = saveSpot(a.data);
+    const { id } = saveSpot(a.data, 'agent');
     return { text: `I've created ${a.data.name} as ${id}. It gets food only after you check it and approve it.`, actions: [{ type: 'spot-status', id, status: 'In-Progress', label: `Start checking ${id}` }] };
   }
   /** Returns the reply, or null when the message is about something else. */
@@ -896,9 +897,9 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       default_password: Boolean(one('SELECT 1 FROM admins WHERE is_default=1')),
       reader: reader.mode,
       approvals: all('SELECT * FROM approvals ORDER BY id DESC LIMIT 100').map((a) => ({ ...a, options: JSON.parse(a.options).map((o) => o.label) })),
-      donors: all('SELECT id,name,address,pincode,map_link,status,contact_name,phone, pass_hash IS NOT NULL AS has_password FROM donors ORDER BY rowid'),
+      donors: all('SELECT id,name,address,pincode,map_link,status,contact_name,phone, pass_hash IS NOT NULL AS has_password, created_by FROM donors ORDER BY rowid'),
       spots: all('SELECT * FROM hunger_spots ORDER BY rowid'),
-      vehicles: all('SELECT id,vehicle_number,driver,phone,available,last_pincode, length(pass_hash)>0 AS has_password FROM vehicles ORDER BY id').map((v) => ({ ...v, busy: busy(v.id) })),
+      vehicles: all('SELECT id,vehicle_number,driver,phone,available,last_pincode, length(pass_hash)>0 AS has_password, created_by FROM vehicles ORDER BY id').map((v) => ({ ...v, busy: busy(v.id) })),
       distances: all('SELECT * FROM distances ORDER BY a,b'),
       opportunities: all('SELECT * FROM opportunities ORDER BY n DESC').map((o) => ({ ...view(o), donor_id: o.donor_id, spot_people: o.spot_people, notes: o.notes, proof_status: o.proof_status, closure_reason: o.closure_reason, duplicate_of: o.duplicate_of, people_estimated: o.people_fed_estimated, food_now: available(JSON.parse(o.actual_count || o.estimated_count)), proof_missing: proofGaps(o), cost: costOf(o.id) })),
       totals: totals(), messages: messagesFor('admin', 'admin'),

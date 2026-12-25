@@ -83,6 +83,13 @@ export function initDb(db, { records, adminPassword }) {
       db.prepare("UPDATE meta SET v=v+1 WHERE k='version'").run();
       db.prepare("INSERT INTO meta VALUES ('dummy_phones','1')").run();
     }
+    // Who added each record: the agent, by chat, or the admin, with a form. Earlier chat entries are found by the agent's own message.
+    if (!db.prepare("SELECT 1 FROM meta WHERE k='created_by'").get()) {
+      for (const t of ['donors', 'hunger_spots', 'vehicles']) db.exec(`ALTER TABLE ${t} ADD COLUMN created_by TEXT NOT NULL DEFAULT 'admin' CHECK (created_by IN ('agent','admin'))`);
+      for (const t of ['donors', 'hunger_spots']) db.prepare(`UPDATE ${t} SET created_by='agent' WHERE EXISTS (SELECT 1 FROM messages m WHERE m.role='admin' AND m.sender='agent' AND m.text LIKE 'I''ve created % as ' || ${t}.id || '. It %')`).run();
+      db.prepare("UPDATE meta SET v=v+1 WHERE k='version'").run();
+      db.prepare("INSERT INTO meta VALUES ('created_by','1')").run();
+    }
   });
 }
 
