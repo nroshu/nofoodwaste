@@ -1,4 +1,4 @@
-# Food Rescue app: saved tests
+# AnnSetu: saved tests
 
 Run these commands in the app's folder, after `npm install`. A test passed if the end of its output shows `fail 0`, or for the secrets check `0 problems found`.
 

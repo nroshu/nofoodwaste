@@ -311,7 +311,7 @@ ${Object.entries(TABLES).map(([k, t]) => `${k}: ${Object.keys(t.fields).join(', 
 Values: status of donors and hunger spots is Requested, In-Progress, Approved or Rejected, and "Pending" covers all that wait for approval; status of opportunities is Requested, In-Progress, Delivered or Closed, and "Open" covers all but Closed; availability is Free, On a job or Not available; added_by is Agent or Admin; password is Set or Not set; dates are YYYY-MM-DD. Use contains for an area in an address.`,
 };
 
-const systemPrompt = (role) => `You read messages sent to a food rescue agent and copy what they say into JSON fields. You do not make decisions or answer the person.
+const systemPrompt = (role) => `You read messages sent to AnnSetu, a food rescue agent, and copy what they say into JSON fields. You do not make decisions or answer the person.
 
 The sender is a ${role}. Intents: ${ROLE_HELP[role]} help = greeting or asking what the agent can do. other = anything that is not about food rescue.
 

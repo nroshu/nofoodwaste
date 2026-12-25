@@ -1,10 +1,10 @@
-# Food Rescue app: user guide
+# AnnSetu: user guide
 
 Dec 25, 2026
 
 ## What the app does
 
-The app moves surplus food from donors to people who need it. An agent arranges each rescue, and the NGO admin decides whenever a judgement is needed.
+AnnSetu moves surplus food from donors to people who need it. An agent arranges each rescue, and the NGO admin decides whenever a judgement is needed.
 
 **Main features**
 

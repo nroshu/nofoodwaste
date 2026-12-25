@@ -1,4 +1,4 @@
-// The food rescue agent: every step in the brief, with the approval points enforced here on the server.
+// AnnSetu, the food rescue agent: every step in the brief, with the approval points enforced here on the server.
 import { Buffer } from 'node:buffer';
 import { randomInt } from 'node:crypto';
 import { hashPassword, checkPassword, normalizeVehicle, newToken, sha256 } from './auth.js';
@@ -759,6 +759,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return { opp: r.opp || opp, dropPhotos: true, text: `I've sent this to the NGO admin as problem ${r.ref}. The answer will appear here.${added ? ' I can\'t attach photos to a problem, so I haven\'t kept that one.' : ''}` };
   }
 
+  const HELLO = "I'm AnnSetu, the food rescue agent. ";
   const HELP = {
     donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "driver\'s phone number", "where is the driver", "my past requests" or "how much did I donate this month". If something is wrong, tell me the problem and I\'ll send it to the NGO admin.',
     driver: 'I can show your current job, record that you accept it, compare the food you collect with the donor\'s estimate, and record your pickup and delivery. When you collect the food, tell me the amounts, for example "collected 25 kg rice and 10 kg dal" or "same as estimated", answer the food check, and send a photo with the photo button. When you have handed it over, say "delivered" and send a photo. You can also ask about your current and past jobs, for example "where do I deliver", "when will I reach", "my past jobs" or "what did I deliver yesterday". If something is wrong, tell me the problem and I\'ll send it to the NGO admin.',
@@ -804,7 +805,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       if (p.opportunity_id && !asked) return { text: `I can't find ${p.opportunity_id} among your requests.` };
       return { opp: asked?.id || mine[0]?.id, text: mine.length ? (asked ? [asked] : mine).map(statusLine).join('\n') : 'You have no food requests yet.' };
     }
-    return { text: p.intent === 'help' ? HELP.donor : ['yes', 'no'].includes(p.intent) ? 'I have no question waiting for that answer. ' + HELP.donor : OUT_OF_SCOPE };
+    return { text: p.intent === 'help' ? HELLO + HELP.donor : ['yes', 'no'].includes(p.intent) ? 'I have no question waiting for that answer. ' + HELP.donor : OUT_OF_SCOPE };
   }
 
   // ---------- the driver's count of the collected food ----------
@@ -937,7 +938,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   function driverChat(userId, p, added = 0, text = '') {
     if (p.intent === 'problem') return problemChat('driver', userId, text, p.opportunity_id || jobOf(userId)?.id, added);
     const o = one("SELECT * FROM opportunities WHERE vehicle_id=? AND status IN ('Requested','In-Progress') ORDER BY n DESC", Number(userId));
-    if (p.intent === 'help' && !added) return { opp: o?.id, text: HELP.driver };
+    if (p.intent === 'help' && !added) return { opp: o?.id, text: HELLO + HELP.driver };
     if (p.intent === 'other' && !added) return { opp: o?.id, text: OUT_OF_SCOPE };
     if (p.intent === 'query' && p.query && !added) return answerOwnQuestion({ ...p.query, mention: p.query.mention || p.opportunity_id }, { role: 'driver', rows: ownRecords('driver', userId), clock });
     if (p.intent === 'compare' && !added) return compareChat(userId, p);
@@ -1184,7 +1185,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         return { ...at, text: list.length ? list.map(statusLine).join('\n') : 'There are no open opportunities.' };
       }
       default: {
-        if (p.intent === 'help') return { ...at, text: HELP.admin };
+        if (p.intent === 'help') return { ...at, text: HELLO + HELP.admin };
         const data = records();
         return namesRecord(text, data) ? answerQuestion({ text }, { data, clock, about }) : { ...at, text: OUT_OF_SCOPE };
       }

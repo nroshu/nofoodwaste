@@ -1,6 +1,6 @@
-# Food rescue agent
+# AnnSetu, the food rescue agent
 
-One agent, three pages. Each has its own sign-in, a chat box, and buttons for the same actions.
+AnnSetu moves surplus food from donors to people who need it. The name means "food bridge". One agent, three pages. Each has its own sign-in, a chat box, and buttons for the same actions.
 
 | Page | Address | Sign in with |
 |---|---|---|

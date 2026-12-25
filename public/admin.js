@@ -55,7 +55,7 @@ function saveLogs() {
   const time = (t) => (t ? new Date(t).toISOString() : '');
   const rows = [['Reference', 'Kind', 'Last time', 'Times', 'Who', 'Doing', 'What happened', 'Details'], ...logs.issues.map((i) => [i.ref, `Problem, ${i.status}`, time(i.created_at), 1, i.who, i.opportunity_id, i.text, i.note]), ...logs.logs.map((l) => [l.ref, l.level, time(l.last_at), l.n, l.who, l.action, l.message, l.detail])];
   const url = URL.createObjectURL(new Blob(['\ufeff', rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-  h('a', { href: url, download: 'food-rescue-logs.csv' }).click();
+  h('a', { href: url, download: 'annsetu-logs.csv' }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 function drawLogs(t) {

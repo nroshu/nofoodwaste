@@ -943,3 +943,13 @@ test('with Claude connected, real token counts are used', async (t) => {
   assert.match(fake.seen[0].beta, /server-side-fallback/);
   w.close();
 });
+
+test('the agent gives its name when asked for help', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  for (const p of [w.admin, d]) {
+    await p('chat', { text: 'help' });
+    assert.match((await p('state')).messages.at(-1).text, /^I'm AnnSetu/);
+  }
+  w.close();
+});

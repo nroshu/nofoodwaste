@@ -1,8 +1,8 @@
-# Food Rescue app: Judges guide
+# AnnSetu: Judges guide
 
 Dec 25, 2026
 
-An agent moves surplus food from donors to people who need it, and asks a person whenever a judgement is needed. You can test a whole rescue yourself by playing all three roles.
+AnnSetu is an agent that moves surplus food from donors to people who need it, and asks a person whenever a judgement is needed. You can test a whole rescue yourself by playing all three roles.
 
 **Main features**
 

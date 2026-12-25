@@ -172,7 +172,7 @@ export function start({ role, title, photos = false, watches = () => true, onSig
     const name = h('span', { class: 'who' });
     const alert = h('p', { class: 'error', role: 'alert', hidden: true });
     app.replaceChildren(h('header', { class: 'top' }, h('h1', {}, title), name, role !== 'admin' && h('button', { onclick: () => reportProblem(state, act) }, 'Report a problem'), h('button', { onclick: async () => { await api(role, 'logout', {}); signIn(); } }, 'Sign out')),
-      h('div', { class: 'layout' }, h('div', { class: 'main' }, alert, main), h('aside', { class: 'chat' }, h('div', { class: 'head' }, h('h2', {}, 'Food rescue agent'), role === 'admin' && h('label', {}, 'About', about)), log, pics?.tray, voice?.hint, send)));
+      h('div', { class: 'layout' }, h('div', { class: 'main' }, alert, main), h('aside', { class: 'chat' }, h('div', { class: 'head' }, h('h2', {}, 'AnnSetu, your food rescue agent'), role === 'admin' && h('label', {}, 'About', about)), log, pics?.tray, voice?.hint, send)));
     shell = { log, main, name, about, alert, last: '', lastMsg: -1 };
   }
   function fail(x) { if (x.status === 401) return signIn('You have been signed out. Please sign in again.'); if (shell) { shell.alert.textContent = x.message; shell.alert.hidden = false; } }

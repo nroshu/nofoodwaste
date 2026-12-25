@@ -1,8 +1,8 @@
-# Food Rescue app: deployment guide
+# AnnSetu: deployment guide
 
 Dec 25, 2026
 
-The app runs on Cloudflare at [nofoodwaste.nfwcomp.workers.dev](https://nofoodwaste.nfwcomp.workers.dev). Once uploaded it is always on: there is nothing to start each day, and your computer can be off.
+AnnSetu runs on Cloudflare at [nofoodwaste.nfwcomp.workers.dev](https://nofoodwaste.nfwcomp.workers.dev). Once uploaded it is always on: there is nothing to start each day, and your computer can be off.
 
 ## Links
 
