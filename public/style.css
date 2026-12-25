@@ -92,6 +92,7 @@ dialog > div { display: grid; gap: 14px; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); padding: 12px; }
   .chat { position: static; height: 480px; }
+  .try .chat { order: -1; }
 }
 @media (max-width: 560px) {
   .item { grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); padding-bottom: 12px; }

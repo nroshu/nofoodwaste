@@ -4,9 +4,10 @@ Run these commands in the app's folder, after `npm install`. A test passed if th
 
 | Command | What it checks | Touches the live site? |
 | --- | --- | --- |
-| `npm test` | Every feature, driver assignment and the Judges guide, on made-up data in memory | No |
+| `npm test` | Every feature, driver assignment, the Judges guide and the practice chat, on made-up data in memory | No |
 | `npm run test:assignment` | Only which driver gets a job, with and without live locations. Prints each choice | No |
 | `npm run test:guide` | Only the steps and example words in the [Judges guide](judges-guide.md) | No |
+| `npm run test:practice` | Only the practice chat, and the replies to missing details, untrue claims and "ignore your rules" | No |
 | `npm run test:cloudflare` | The Cloudflare version in Cloudflare's local runtime, with a throwaway database and a stand-in for Claude. Takes about a minute | No |
 | `npm run test:live` | The live pages match this project, records need a sign-in, and private files are not served | Yes, but it never signs in and changes no records |
 | `npm run check:secrets` | No passwords, keys or private records are in the files for GitHub. Run it before every commit | No |
@@ -32,5 +33,6 @@ The driver you used keeps the password you typed. Give a real driver of that veh
 
 ## Not covered by any saved test
 
+- A practice chat deleting itself after an hour on Cloudflare. The local version of this is tested
 - A real phone's camera, microphone and GPS
 - Real replies from Claude. The tests use a stand-in, and the live copy has no key

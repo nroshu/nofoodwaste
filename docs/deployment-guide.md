@@ -9,6 +9,7 @@ AnnSetu runs on Cloudflare at [nofoodwaste.nfwcomp.workers.dev](https://nofoodwa
 | What | Address |
 | --- | --- |
 | Home page | https://nofoodwaste.nfwcomp.workers.dev |
+| Practice chat, no sign-in | https://nofoodwaste.nfwcomp.workers.dev/try |
 | Donor | https://nofoodwaste.nfwcomp.workers.dev/donor |
 | Driver | https://nofoodwaste.nfwcomp.workers.dev/driver |
 | NGO admin | https://nofoodwaste.nfwcomp.workers.dev/admin |
@@ -28,6 +29,7 @@ When the app runs on your own computer, the addresses are `http://localhost:8787
 | Pages (HTML, CSS, scripts) | The `public/` folder, served by the Worker |
 | The agent and its rules | One Cloudflare Worker named `nofoodwaste`, from `src/worker.js` |
 | Database and photos | One Durable Object, `FoodRescue`, inside Cloudflare |
+| Practice chats | One small Durable Object, `PracticeChat`, for each visitor. It deletes itself after an hour. At most 20 can be started from one internet address in 15 minutes, and 100 a day. They never use Claude |
 | Passwords and keys | Cloudflare secrets, never in the code |
 | Settings | `wrangler.jsonc` for Cloudflare, `config.json` for the agent's limits |
 
@@ -164,7 +166,7 @@ Changing the `ADMIN_PASSWORD` secret later does not change the admin password. T
 
 ## Check that it works
 
-1. Open the four app links above. Each page should load.
+1. Open the five app links above. Each page should load.
 2. Sign in at `/admin` and open the **Logs** tab. It shows whether the app is healthy.
 3. Follow the main test in the [Judges guide](judges-guide.md) with made-up details.
 
@@ -179,7 +181,7 @@ On a new copy, then replace the sample drivers and contacts with your own, and g
 | Watch live messages from the app (Ctrl+C to stop) | `npx.cmd wrangler tail` |
 | Go back to the previous version | `npx.cmd wrangler rollback` |
 
-Going back changes the code only. Records and photos stay as they are.
+Going back changes the code only. Records and photos stay as they are. Cloudflare does not allow going back to a version from before the practice chat was added, because that upload also added a new kind of storage. To undo it, upload corrected code instead.
 
 ### Take it offline
 

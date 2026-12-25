@@ -9,6 +9,7 @@ import { createClock } from './clock.js';
 import { createReader } from './reader.js';
 import { createAgent } from './agent.js';
 import { createApp, HEADERS } from './app.js';
+import { openPractice, practiceDoor, isPractice, PRACTICE_MS } from './practice.js';
 
 const MIN_ADMIN_PASSWORD = 10;
 
@@ -44,9 +45,36 @@ export class FoodRescue extends DurableObject {
     return this.app(request, { ip: request.headers.get('CF-Connecting-IP') || 'unknown' });
   }
 
+  allowPractice(ip) { return this.agent?.allowPractice(ip) ?? false; }
+
   /** Runs every minute: late food, silent drivers, incomplete requests and the weekly summary. */
   async alarm() {
     try { this.agent?.safeTick(); } finally { await this.ctx.storage.setAlarm(Date.now() + 60000); }
+  }
+}
+
+/** One visitor's practice chat, with its own database. It deletes itself after an hour. */
+export class PracticeChat extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => { if ((await ctx.storage.get('until')) > Date.now()) this.open(); });
+  }
+
+  open() { this.app = openPractice({ db: cloudflareDb(this.ctx.storage), records: sample, config, clock: createClock(config.time_zone) }); }
+
+  async start() {
+    const until = Date.now() + PRACTICE_MS;
+    await this.ctx.storage.put('until', until);
+    await this.ctx.storage.setAlarm(until);
+    this.open();
+  }
+
+  async fetch(request) { return this.app ? this.app(request) : new Response(null, { status: 410 }); }
+
+  async alarm() {
+    this.app = null;
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
   }
 }
 
@@ -60,6 +88,14 @@ export default {
     }
     if (!/^\/(api|photo)\//.test(url.pathname)) return env.ASSETS.fetch(request);
     const stub = env.FOOD_RESCUE.get(env.FOOD_RESCUE.idFromName('main'), { locationHint: 'apac' });
+    if (isPractice(request)) {
+      const chat = (id) => env.PRACTICE.get(env.PRACTICE.idFromName(id), { locationHint: 'apac' });
+      return practiceDoor(request, {
+        allow: () => stub.allowPractice(request.headers.get('CF-Connecting-IP') || 'unknown'),
+        start: (id) => chat(id).start(),
+        send: async (id, r) => { const res = await chat(id).fetch(r); return res.status === 410 ? null : res; },
+      });
+    }
     return stub.fetch(request);
   },
 };

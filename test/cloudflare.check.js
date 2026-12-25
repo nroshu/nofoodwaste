@@ -30,7 +30,7 @@ const opp = async (id) => (await admin('state')).opportunities.find((o) => o.id 
 test('Cloudflare version', { concurrency: true }, async (t) => {
   await Promise.all([
     t.test('pages load with their security headers', async () => {
-      for (const p of ['/', '/donor', '/admin', '/driver', '/common.js', '/speech.js', '/location.js', '/style.css']) {
+      for (const p of ['/', '/try', '/try.js', '/donor-view.js', '/donor', '/admin', '/driver', '/common.js', '/speech.js', '/location.js', '/style.css']) {
         const r = await fetch(base + p);
         assert.equal(r.status, 200, p);
         assert.match(r.headers.get('content-security-policy') || '', /default-src 'none'/, p);
@@ -135,6 +135,28 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       assert.equal((await admin('vehicle-save', { vehicle_number: 'TS00ZZ1001', driver: 'X', available: true })).code, 400);
       assert.equal((await admin('close', { id: 'OPP9999' })).code, 404);
       assert.equal((await admin('state')).vehicles.length, before);
+    }),
+
+    t.test('practice chat: works without a sign-up, and stays apart from the real records', async () => {
+      const visitor = () => {
+        let cookie = '';
+        return async (action, data) => {
+          const res = await fetch(`${base}/api/try/${action}`, { method: data ? 'POST' : 'GET', headers: { cookie, 'Content-Type': 'application/json' }, body: data && JSON.stringify(data) });
+          if (res.headers.get('set-cookie')) cookie = res.headers.get('set-cookie').split(';')[0];
+          return { code: res.status, ...(await res.json()) };
+        };
+      };
+      const a = visitor(), b = visitor();
+      assert.equal((await a('state')).code, 401);
+      for (const v of [a, b]) assert.equal((await v('start', {})).code, 200);
+      assert.equal((await a('chat', { text: '26 kg practice rice, ready now, safe until 11:59 pm tomorrow' })).code, 200);
+      assert.equal((await a('state')).opportunities[0].id, 'OPP0001');
+      assert.deepEqual((await b('state')).opportunities, []);
+      const real = await admin('state');
+      assert.ok(!JSON.stringify(real).includes('practice rice'));
+      assert.ok(!real.donors.some((d) => d.name === 'Practice Kitchen'));
+      const forged = await fetch(`${base}/api/try/state`, { headers: { cookie: `fr_try=${'A'.repeat(32)}` } });
+      assert.equal(forged.status, 401);
     }),
 
     t.test('wrong passwords pause the account', async () => {

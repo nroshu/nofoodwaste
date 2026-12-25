@@ -7,6 +7,7 @@ import { createClock } from './src/clock.js';
 import { createReader, connectClaude } from './src/reader.js';
 import { createAgent } from './src/agent.js';
 import { createApp } from './src/app.js';
+import { nodePractice } from './src/node-practice.js';
 import { nodeServer } from './src/node-server.js';
 
 const config = JSON.parse(readFileSync(new URL('config.json', import.meta.url)));
@@ -20,9 +21,9 @@ const reader = createReader({ config, client: await connectClaude(), clock });
 const agent = createAgent({ db, clock, reader, rules: config.rules });
 
 const port = Number(process.env.PORT) || 8787;
-nodeServer(createApp({ agent })).listen(port, '127.0.0.1', () => {
+nodeServer(nodePractice({ app: createApp({ agent }), agent, config, clock })).listen(port, '127.0.0.1', () => {
   console.log(`AnnSetu, the food rescue agent: http://localhost:${port}`);
-  for (const [name, path] of [['Donor', 'donor'], ['NGO admin', 'admin'], ['Driver', 'driver']]) console.log(`  ${name.padEnd(10)} http://localhost:${port}/${path}`);
+  for (const [name, path] of [['Donor', 'donor'], ['NGO admin', 'admin'], ['Driver', 'driver'], ['Practice', 'try']]) console.log(`  ${name.padEnd(10)} http://localhost:${port}/${path}`);
   console.log(reader.mode === 'claude' ? `Messages are read by Claude (${config.model}).` : 'Messages are read with text patterns. Costs are estimates. See README.md to connect Claude.');
 });
 setInterval(() => agent.safeTick(), 30000).unref();

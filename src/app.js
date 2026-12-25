@@ -8,7 +8,8 @@ export const HEADERS = {
 };
 const MAX_BODY = 12e6;
 
-export function createApp({ agent, log = console }) {
+/** practice: { donor, full } makes the app of one practice chat. It has a single donor, no sign-in and only the actions below. */
+export function createApp({ agent, log = console, practice = null }) {
   // An error in the page itself. It comes from the person's browser, so it is limited and treated only as text.
   const pageError = (role) => (me, b) => {
     const key = `page-error ${role}:${me}`;
@@ -16,6 +17,7 @@ export function createApp({ agent, log = console }) {
     agent.addTry(key);
     agent.record({ source: 'Page', role, user: me, action: `${role} page`, message: b.message, detail: b.detail });
   };
+  const PRACTICE = ['state', 'chat', 'request', 'duplicate'];
   // The user id always comes from the session, never from the request.
   const routes = {
     donor: {
@@ -78,19 +80,21 @@ export function createApp({ agent, log = console }) {
     const cookie = (role, value, age) => `fr_${role}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}`;
     const jar = cookies(request);
 
-    if (request.method === 'GET' && path.startsWith('/photo/')) {
+    if (!practice && request.method === 'GET' && path.startsWith('/photo/')) {
       at.action = 'open a photo';
       const p = agent.photo(path.slice(7), Object.fromEntries(ROLES.map((r) => [r, agent.session(r, jar[`fr_${r}`])])));
       return new Response(p.data, { headers: { ...HEADERS, 'Content-Type': p.mime } });
     }
 
-    const [, api, role, action, extra] = path.split('/');
-    if (api !== 'api' || !ROLES.includes(role) || !action || extra) throw new UserError('Not found.', 404);
+    const [, api, page, action, extra] = path.split('/');
+    const role = practice ? 'donor' : page;
+    if (api !== 'api' || !(practice ? page === 'try' && PRACTICE.includes(action) : ROLES.includes(role)) || !action || extra) throw new UserError('Not found.', 404);
     Object.assign(at, { role, action });
     const token = jar[`fr_${role}`];
+    const whoIsIt = () => (practice ? practice.donor : agent.session(role, token));
 
     if (request.method === 'GET' && action === 'state') {
-      const me = agent.session(role, token);
+      const me = whoIsIt();
       if (me === null) throw new UserError('Please sign in.', 401);
       Object.assign(at, { me, action: 'load the page' });
       const v = agent.version();
@@ -126,8 +130,9 @@ export function createApp({ agent, log = console }) {
       try { return send(200, open[action](b)); } catch (e) { if (e instanceof UserError && action === 'set-password') agent.signInProblem(role, b.donor_id ?? b.vehicle_number, e.message, 'use a setup code'); throw e; }
     }
 
-    const me = agent.session(role, token);
+    const me = whoIsIt();
     if (me === null) throw new UserError('Please sign in.', 401);
+    if (practice?.full()) throw new UserError('This practice chat is full. Choose Start again to open a new one.', 429);
     at.me = me;
     if (action === 'chat') return send(200, await agent.chat(role, me, b.text, { about: b.about, photos: b.photos }));
     if (!Object.hasOwn(routes[role], action)) throw new UserError('Not found.', 404);

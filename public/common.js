@@ -131,14 +131,14 @@ function reportProblem(state, act) {
 }
 
 /** Signs in, then keeps the page up to date. */
-export function start({ role, title, photos = false, watches = () => true, onSignOut = () => {}, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
+export function start({ role, title, photos = false, watches = () => true, onSignOut = () => {}, userLabel, userProps = {}, signInExtra = () => [], gate, who, view, onAction }) {
   const app = document.getElementById('app');
   let state = null, shell = null, timer = null, voice = null;
 
   // Errors in the page itself go to the NGO admin's log. Only while signed in, and at most 5 per page load.
   let sent = 0;
   const pageError = (e, at) => {
-    if (!state || sent >= 5 || !e || e.status) return; // an error with a status came from the server, which logs its own
+    if (gate || !state || sent >= 5 || !e || e.status) return; // an error with a status came from the server, which logs its own
     sent++;
     api(role, 'page-error', { message: String(e.message || e), detail: String(e.stack || at || '') }).catch(() => {});
   };
@@ -148,6 +148,7 @@ export function start({ role, title, photos = false, watches = () => true, onSig
   function signIn(message) {
     onSignOut(); clearInterval(timer); voice?.cancel(); voice = shell = state = null;
     document.querySelectorAll('dialog').forEach((d) => d.close());
+    if (gate) return app.replaceChildren(h('main', { class: 'gate' }, h('h1', {}, title), gate(open, message), h('p', { class: 'soft' }, h('a', { href: '/' }, 'All pages'))));
     app.replaceChildren(h('main', { class: 'gate' }, h('h1', {}, title), message && h('p', { class: 'ok' }, message),
       h('section', { class: 'card' }, h('h2', {}, 'Sign in'), form([field(userLabel, 'user', { required: true, autocomplete: 'username', ...userProps }), field('Password', 'password', { type: 'password', required: true, autocomplete: 'current-password' })], 'Sign in', async (f) => { await api(role, 'login', f); await open(); })),
       signInExtra(signIn), h('p', { class: 'soft' }, h('a', { href: '/' }, 'All pages'))));
@@ -171,11 +172,11 @@ export function start({ role, title, photos = false, watches = () => true, onSig
     const main = h('div', { class: 'main' });
     const name = h('span', { class: 'who' });
     const alert = h('p', { class: 'error', role: 'alert', hidden: true });
-    app.replaceChildren(h('header', { class: 'top' }, h('h1', {}, title), name, role !== 'admin' && h('button', { onclick: () => reportProblem(state, act) }, 'Report a problem'), h('button', { onclick: async () => { await api(role, 'logout', {}); signIn(); } }, 'Sign out')),
+    app.replaceChildren(h('header', { class: 'top' }, h('h1', {}, title), name, gate ? h('button', { onclick: () => signIn() }, 'Start again') : [role !== 'admin' && h('button', { onclick: () => reportProblem(state, act) }, 'Report a problem'), h('button', { onclick: async () => { await api(role, 'logout', {}); signIn(); } }, 'Sign out')]),
       h('div', { class: 'layout' }, h('div', { class: 'main' }, alert, main), h('aside', { class: 'chat' }, h('div', { class: 'head' }, h('h2', {}, 'AnnSetu, your food rescue agent'), role === 'admin' && h('label', {}, 'About', about)), log, pics?.tray, voice?.hint, send)));
     shell = { log, main, name, about, alert, last: '', lastMsg: -1 };
   }
-  function fail(x) { if (x.status === 401) return signIn('You have been signed out. Please sign in again.'); if (shell) { shell.alert.textContent = x.message; shell.alert.hidden = false; } }
+  function fail(x) { if (x.status === 401) return signIn(gate ? x.message : 'You have been signed out. Please sign in again.'); if (shell) { shell.alert.textContent = x.message; shell.alert.hidden = false; } }
   const act = async (action, data) => { const r = await api(role, action, data); if (shell) shell.alert.hidden = true; await refresh(); return r; };
   const tryAct = (action, data) => act(action, data).catch(fail);
 
@@ -206,6 +207,6 @@ export function start({ role, title, photos = false, watches = () => true, onSig
     if (!shell) build();
     draw();
   }
-  async function open() { await refresh(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh().catch((x) => { if (x.status === 401) fail(x); }); }, 10000); }
+  async function open() { await refresh(); clearInterval(timer); if (gate) return; timer = setInterval(() => { if (!document.hidden) refresh().catch((x) => { if (x.status === 401) fail(x); }); }, 10000); }
   open().catch((x) => signIn(x.status === 401 ? null : x.message));
 }

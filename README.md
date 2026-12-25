@@ -8,6 +8,8 @@ AnnSetu moves surplus food from donors to people who need it. The name means "fo
 | NGO admin | http://localhost:8787/admin | `admin` and the `ADMIN_PASSWORD` you set in `.env` |
 | Driver | http://localhost:8787/driver | Complete vehicle number and the password the driver chose |
 
+The practice chat at `/try` needs no sign-in. Each visitor gets a throwaway copy with made-up records, which never touches the real ones.
+
 Guides: [user guide](docs/user-guide.md) for donors, drivers and the NGO admin, [Judges guide](docs/judges-guide.md) for testing the live app, and [deployment guide](docs/deployment-guide.md) for links and Cloudflare.
 
 ## Start it

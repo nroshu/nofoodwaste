@@ -16,6 +16,10 @@ AnnSetu is an agent that moves surplus food from donors to people who need it, a
 - **Logs and problem reports:** the NGO admin sees errors and answers reported problems.
 - **Separate sign-ins:** donors and drivers see only their own requests and jobs.
 
+## Quick try, no sign-in
+
+Open the [practice chat](https://nofoodwaste.nfwcomp.workers.dev/try) and choose **Start the practice chat**. Say “25 kg rice and 10 kg dal”, then “I don’t know”, then “ready now, safe until 11 pm”, then “the driver already collected it”. The agent asks again for what is missing, and corrects the untrue claim. Nothing in it is real, and it is deleted after an hour.
+
 ## Before you start
 
 - Open these pages in three tabs of one browser. You can be signed in to all three at once: [Donor](https://nofoodwaste.nfwcomp.workers.dev/donor), [Driver](https://nofoodwaste.nfwcomp.workers.dev/driver) and [NGO admin](https://nofoodwaste.nfwcomp.workers.dev/admin).

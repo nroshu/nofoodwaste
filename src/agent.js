@@ -768,6 +768,16 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   const OUT_OF_SCOPE = 'I can only help with food rescue, so I can\'t answer that.';
   const statusLine = (o) => `${o.id}: ${o.status}. ${itemText(JSON.parse(o.actual_count || o.estimated_count))} from ${o.donor_name}${o.spot_name ? ` to ${o.spot_name}` : ', hunger spot not decided yet'}${o.driver_name ? `, ${o.driver_name}` : ''}.${openHolds(o.id).length ? ' Waiting for the NGO admin.' : ''}`;
 
+  const STAGES = ['Requested', 'In-Progress', 'Delivered', 'Closed'];
+  /** "the driver already took it", "mark it delivered": what the donor says has happened, as a status. Questions and "not yet" do not count. */
+  function claimedStage(t) {
+    if (/\?\s*$|^\s*(?:has|have|had|is|are|was|were|did|does|do|when|where|who|whom|what|which|how|why|will|can|could|if)\b(?!.*\b(?:mark|close)\b)/i.test(t) || /\b(?:not|never|nobody|no\s+one|yet|until|till|when|once|before|if|will|to\s+be|yesterday|today|(?:this|last)\s+(?:week|month|year))\b|n'?t\b/i.test(t)) return 0;
+    if (/\bclose\s+(?:it|this|that|the|my|opp)\b|\bclose\s*[.!]*$|\b(?:is|was|been|already|mark\w*\b.{0,20})\s+(?:closed|completed?)\b/i.test(t)) return 3;
+    if (/\bdelivered\b|\b(?:reached|dropped\s+(?:it\s+)?(?:off|at))\b/i.test(t)) return 2;
+    return /\b(?:driver|he|she|they|someone|somebody|food|it|already|has|have|was|been)\b.{0,40}\b(?:collected|picked\s+(?:it\s+|(?:the\s+|my\s+)?food\s+)?up|took|taken)\b/i.test(t) ? 1 : 0;
+  }
+  const NOT_YET = ['the driver has not recorded the pickup', 'the driver has recorded the pickup, but not the delivery', 'the food is delivered, but the NGO admin has not closed it'];
+
   function donorChat(userId, p, text) {
     if (p.intent === 'problem') return problemChat('donor', userId, text, p.opportunity_id || one("SELECT id FROM opportunities WHERE donor_id=? AND status<>'Closed' ORDER BY n DESC", userId)?.id);
     const draft = one('SELECT * FROM drafts WHERE donor_id=?', userId);
@@ -793,6 +803,11 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       if (!draft.escalated) escalateDraft(userId, 'I asked the donor once and some details are still missing.');
       return { pending: true, text: `Some details are still missing: ${r.missing.join('; ')}. I've sent your request to the NGO admin. You can still send the details here.` };
     }
+    if ((['status', 'yes', 'no', 'other'].includes(p.intent) || /^\s*(?:please\s+)?(?:mark|close)\b/i.test(text)) && !draft) {
+      const claimed = claimedStage(text), o = claimed && (p.opportunity_id ? one('SELECT * FROM opportunities WHERE donor_id=? AND id=?', userId, p.opportunity_id) : one("SELECT * FROM opportunities WHERE donor_id=? AND status<>'Closed' ORDER BY n DESC", userId));
+      if (o && STAGES.indexOf(o.status) < claimed) return { opp: o.id, text: `My records don't show that. ${o.id} is still ${o.status}: ${NOT_YET[STAGES.indexOf(o.status)]}. I can't change this from your chat. If the records are wrong, say "report a problem" and what happened, and I'll send it to the NGO admin.` };
+    }
+    if (['status', 'where'].includes(p.intent) && draft && !p.opportunity_id && !one('SELECT 1 FROM opportunities WHERE donor_id=?', userId)) return donorFallback(userId, p, text, draft); // "just send the driver"
     if (p.intent === 'where') {
       const mine = p.opportunity_id ? all('SELECT * FROM opportunities WHERE donor_id=? AND id=?', userId, p.opportunity_id) : all("SELECT * FROM opportunities WHERE donor_id=? AND status IN ('Requested','In-Progress') ORDER BY n DESC LIMIT 5", userId);
       if (!mine.length) return { text: p.opportunity_id ? `I can't find ${p.opportunity_id} among your requests.` : 'You have no pickup under way right now.' };
@@ -804,6 +819,14 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       const asked = p.opportunity_id && mine.find((o) => o.id === p.opportunity_id);
       if (p.opportunity_id && !asked) return { text: `I can't find ${p.opportunity_id} among your requests.` };
       return { opp: asked?.id || mine[0]?.id, text: mine.length ? (asked ? [asked] : mine).map(statusLine).join('\n') : 'You have no food requests yet.' };
+    }
+    return donorFallback(userId, p, text, draft);
+  }
+  /** Nothing else fits. With a request half done, the agent says again what it still needs. */
+  function donorFallback(userId, p, text, draft) {
+    if (draft && !draft.duplicate_of && p.intent !== 'help') {
+      const about = ['yes', 'no'].includes(p.intent) || /\b(?:(?:don'?t|do\s+not|can'?t|cannot)\s+(?:know|say|tell|remember)|(?:not|un)\s*sure|no\s+idea|send|come|just|someone|anyone|anytime|any\s+time|soon|later|asap|hurry|urgent\w*|pick\s?-?up|collect|driver|food)\b/i.test(text);
+      return { pending: true, text: `${about ? "I can't arrange the pickup yet." : `${OUT_OF_SCOPE} About your pickup:`} I still need: ${missingText(userId)}. Even a safe estimate helps. If you can't find out, say "report a problem" and I'll ask the NGO admin to help.` };
     }
     return { text: p.intent === 'help' ? HELLO + HELP.donor : ['yes', 'no'].includes(p.intent) ? 'I have no question waiting for that answer. ' + HELP.donor : OUT_OF_SCOPE };
   }
@@ -1308,6 +1331,15 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   const tries = (k) => one('SELECT n FROM tries WHERE k=? AND until>?', k, now())?.n ?? 0;
   const addTry = (k) => quietRun('INSERT OR REPLACE INTO tries VALUES (?,?,COALESCE((SELECT until FROM tries WHERE k=? AND until>?),?))', k, tries(k) + 1, k, now(), now() + 15 * MIN);
   const clearTries = (k) => quietRun('DELETE FROM tries WHERE k=?', k);
+  /** One more practice chat? At most 20 from one address in 15 minutes and 100 a day, so that practice can never use up the space the real app needs. */
+  function allowPractice(ip) {
+    const key = `practice:${ip}`, today = clock.date(now()), last = one("SELECT v FROM meta WHERE k='practice'")?.v.split(' ') ?? [];
+    const n = last[0] === today ? Number(last[1]) : 0;
+    if (tries(key) >= 20 || n >= 100) return false;
+    addTry(key);
+    quietRun("INSERT OR REPLACE INTO meta VALUES ('practice',?)", `${today} ${n + 1}`);
+    return true;
+  }
   const logout = (token) => quietRun('DELETE FROM sessions WHERE token_hash=?', sha256(token || ''));
   function adminPassword({ current, password }) {
     const a = one("SELECT * FROM admins WHERE username='admin'");
@@ -1319,7 +1351,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   }
 
   return {
-    registerDonor, donorSetPassword, tries, addTry, clearTries, login, session, logout, adminPassword, chat, tick, photo, version, donorState, driverState, adminState,
+    registerDonor, donorSetPassword, tries, addTry, clearTries, allowPractice, login, session, logout, adminPassword, chat, tick, photo, version, donorState, driverState, adminState,
     submitRequest, answerDuplicate, acknowledge, pickup, deliver, saveDonor, setDonorStatus, donorSetupCode, saveSpot, setSpotStatus,
     saveVehicle, driverSetupCode, driverSetPassword, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText,
     sendWeekly: () => sayAdmin(weeklyText()),

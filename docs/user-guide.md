@@ -33,6 +33,14 @@ Each rescue is called an opportunity and has a number such as OPP0001. Its statu
 3. **Delivered:** the driver has handed it over.
 4. **Closed:** the NGO admin has checked the proof.
 
+## Try it without signing up
+
+Open the [practice chat](https://nofoodwaste.nfwcomp.workers.dev/try) and choose **Start the practice chat**. You play a kitchen with surplus food, and the agent arranges a pretend pickup.
+
+- Nothing in it is real: no driver comes, and the NGO admin does not see it.
+- Each person gets their own private practice chat of up to 30 messages. It is deleted after an hour. **Start again** opens a new one.
+- It covers the donor’s side only. Use made-up names and numbers.
+
 ## Sign in for the first time
 
 Everyone chooses their own password. The NGO admin never sees the passwords of donors or drivers.

@@ -21,7 +21,7 @@ test(`live site ${base}`, { concurrency: true }, async (t) => {
       }));
     }),
     t.test('records need a sign-in', async () => {
-      for (const role of ['donor', 'driver', 'admin']) assert.equal((await get(`/api/${role}/state`)).status, 401, role);
+      for (const role of ['donor', 'driver', 'admin', 'try']) assert.equal((await get(`/api/${role}/state`)).status, 401, role);
     }),
     t.test('requests from other sites are refused', async () => {
       const r = await get('/api/donor/login', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://example.com' }, body: '{}' });

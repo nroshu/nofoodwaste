@@ -167,7 +167,7 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
 
   const add = (name, q, u) => {
     const clean = name.replace(/^(?:hi|hello|we|i|have|has|there|is|are|about|some|got|picked|up|collected|also|and|the|of|surplus|excess|leftover)\s+/gi, '')
-      .replace(/^(?:we|i|have|there|is|are|about|some|got|picked|up|collected|also|and|the|of|surplus|excess|leftover)\s+/gi, '').trim();
+      .replace(/^(?:we|i|have|there|is|are|about|some|got|picked|up|collected|also|and|the|of|surplus|excess|leftover)\s+/gi, '').replace(/\s+(?:left\s?-?over|leftovers?|remaining|surplus|extra)$/i, '').trim();
     if (clean) out.items.push({ food_item: clean, quantity: Number(q), unit: unitOf(u) });
   };
   const qty = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${UNIT_RE})\\b`, 'gi');
