@@ -4,6 +4,7 @@ let tab = 'approvals';
 const waiting = (x) => ['Requested', 'Pending', 'In-Progress'].includes(x.status);
 const table = (heads, rows) => h('div', { class: 'scroll card' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map((x) => h('th', { class: x.startsWith('#') ? 'num' : '' }, x.replace('#', ''))))), h('tbody', {}, rows)));
 const tr = (...cells) => h('tr', {}, cells.map((c) => (c?.num !== undefined ? h('td', { class: 'num' }, c.num) : h('td', {}, c ?? ''))));
+const tokens = (c) => h('ul', { class: 'tokens' }, [['Total', c.total], ['Donor', c.donor], ['Driver', c.driver], ['Admin', c.admin]].map(([k, v]) => h('li', {}, `${k}=${v.tokens}`)), c.estimated && h('li', { class: 'soft' }, 'Estimate'));
 const addedBy = (x) => (x.created_by === 'agent' ? 'Agent' : 'Admin');
 const small = (label, onclick, cls = '') => h('button', { class: `small ${cls}`, onclick }, label);
 const place = (x) => h('span', {}, `${x.address}, ${x.pincode} `, safeLink(x.map_link, 'Map'));
@@ -65,7 +66,7 @@ const views = {
     if (r.status === 'duplicate') throw new Error(`This looks the same as ${r.of}. The donor has been left a question to confirm whether it is a new batch.`);
     d.close();
   }, [select('Donor', 'donor_id', s.donors.filter((x) => x.status === 'Approved').map((x) => [x.id, `${x.name} (${x.id})`]))])); } }, 'Add a request')),
-  s.opportunities.length ? table(['ID', 'Status', 'Donor', 'Food', 'Hunger spot', 'Vehicle', 'Safe until', ''], s.opportunities.map((o) => tr(o.id, h('span', {}, tag(o.status), ' ', o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting')), o.donor_name, itemText(o.actual || o.estimated), o.spot_name || 'Not decided', o.driver_name ? `${o.vehicle_number}, ${o.driver_name}` : 'Not assigned', fmt(o.safe_until), small('Open', () => review(o, t))))) : h('section', { class: 'card' }, h('p', {}, 'No food requests yet.'))],
+  s.opportunities.length ? table(['ID', 'Status', 'Donor', 'Food', 'Hunger spot', 'Vehicle', 'Safe until', 'Token usage', ''], s.opportunities.map((o) => tr(o.id, h('span', {}, tag(o.status), ' ', o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting')), o.donor_name, itemText(o.actual || o.estimated), o.spot_name || 'Not decided', o.driver_name ? `${o.vehicle_number}, ${o.driver_name}` : 'Not assigned', fmt(o.safe_until), tokens(o.cost), small('Open', () => review(o, t))))) : h('section', { class: 'card' }, h('p', {}, 'No food requests yet.'))],
   donors: (s, t) => [h('div', { class: 'row' }, h('p', { class: 'soft grow' }, 'Passwords are never shown. A setup code lets a donor choose their own.'), h('button', { onclick: () => editDonor({}, t.act) }, 'Add a donor')),
     table(['ID', 'Name', 'Address', 'Contact', 'Status', 'Added by', 'Password', ''], s.donors.map((x) => tr(x.id, x.name, place(x), [x.contact_name, x.phone].filter(Boolean).join(', '), tag(x.status), addedBy(x), x.has_password ? 'Set' : 'Not set', h('div', { class: 'row' }, small('Edit', () => editDonor(x, t.act)), small('Setup code', () => setupCode(x, 'donor-code', t.act)),
       x.status === 'Approved' ? small('Suspend', () => t.tryAct('donor-status', { id: x.id, status: 'Requested' }), 'danger') : small('Approve', () => t.tryAct('donor-status', { id: x.id, status: 'Approved' }))))))],
