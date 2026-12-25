@@ -8,6 +8,8 @@ One agent, three pages. Each has its own sign-in, a chat box, and buttons for th
 | NGO admin | http://localhost:8787/admin | `admin` and the `ADMIN_PASSWORD` you set in `.env` |
 | Driver | http://localhost:8787/driver | Complete vehicle number and the password the driver chose |
 
+Guides: [user guide](docs/user-guide.md) for donors, drivers and the NGO admin, and [Judges guide](docs/judges-guide.md) for testing the live app.
+
 ## Start it
 
 1. Install Node.js 24 or newer.
