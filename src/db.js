@@ -77,6 +77,12 @@ export function initDb(db, { records, adminPassword }) {
       db.prepare("DELETE FROM sessions WHERE role='driver'").run();
       db.prepare("INSERT INTO meta VALUES ('driver_codes','1')").run();
     }
+    // Placeholder numbers, once, for vehicles without a phone: 980000 and the last 4 digits of the vehicle number.
+    if (!db.prepare("SELECT 1 FROM meta WHERE k='dummy_phones'").get()) {
+      db.prepare("UPDATE vehicles SET phone='980000' || substr(vehicle_number, -4) WHERE phone IS NULL OR phone=''").run();
+      db.prepare("UPDATE meta SET v=v+1 WHERE k='version'").run();
+      db.prepare("INSERT INTO meta VALUES ('dummy_phones','1')").run();
+    }
   });
 }
 

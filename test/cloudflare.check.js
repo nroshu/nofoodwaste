@@ -92,6 +92,10 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       assert.deepEqual([spot.people, spot.pincode, spot.phone, spot.status], [40, '500072', '98000 00001', 'Requested']);
     }),
 
+    t.test('drivers have dummy phone numbers', async () => {
+      for (const v of (await admin('state')).vehicles) assert.equal(v.phone, `980000${v.vehicle_number.slice(-4)}`);
+    }),
+
     t.test('a failed action leaves nothing half done', async () => {
       const before = (await admin('state')).vehicles.length;
       assert.equal((await admin('vehicle-save', { vehicle_number: 'TS00ZZ1001', driver: 'X', available: true })).code, 400);

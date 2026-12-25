@@ -310,6 +310,20 @@ test('an older database drops its driver PINs and can use codes', () => {
   assert.ok(db.prepare('SELECT pass_hash, setup_code_hash FROM vehicles').all().every((v) => v.pass_hash === '' && v.setup_code_hash === null));
 });
 
+test('vehicles without a phone get a dummy number once, and real numbers are kept', () => {
+  const db = nodeDb(':memory:');
+  const opts = { records: loadSeed('sample'), adminPassword: 'test-admin-1' };
+  const phones = () => db.prepare('SELECT phone FROM vehicles ORDER BY id').all().map((v) => v.phone);
+  initDb(db, opts);
+  assert.deepEqual(phones(), ['9800001001', '9800001002', '9800001003', '9800001004', '9800001005']);
+  db.exec("UPDATE vehicles SET phone=NULL WHERE id=1; UPDATE vehicles SET phone='' WHERE id=2; UPDATE vehicles SET phone='real' WHERE id=3; DELETE FROM meta WHERE k='dummy_phones'");
+  initDb(db, opts);
+  assert.deepEqual(phones().slice(0, 3), ['9800001001', '9800001002', 'real']);
+  db.exec('UPDATE vehicles SET phone=NULL WHERE id=1');
+  initDb(db, opts);
+  assert.equal(phones()[0], null, 'a number the admin removes stays removed');
+});
+
 test('hunger spot: ratio of 3 or more waits for the admin, who can split it', async () => {
   const w = await world();
   const d = await w.donor('DN3');
