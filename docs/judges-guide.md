@@ -72,7 +72,7 @@ For a second job, say “20 kg roti and 6 kg curry, ready now, safe until 11 pm�
 
 ## Good to know
 
-- **Reading messages:** the app is built to use Claude, but the live copy currently reads messages with text patterns. Stay close to the example wording. Token counts are estimates, and nothing is charged. Fixed rules choose the hunger spot and driver. With Claude connected, it chooses from the options that meet those rules.
+- **Reading messages:** the live copy matches text patterns first, and asks an open AI model on Cloudflare when the wording is unclear. That can take a few seconds. The AI also chooses the hunger spot and driver from the options that meet the fixed rules. If its free daily units run out, patterns and rules do the work, so stay close to the example wording. Some token counts are estimates.
 - **Live location:** it works only while the driver’s page is open. If you are outside Hyderabad, the distance will be large and the drop may show as too late.
 - **Times:** they are estimates from straight-line distance, not traffic.
 - **Voice to text:** it needs Chrome, Edge or Safari, and spoken English.

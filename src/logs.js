@@ -12,7 +12,7 @@ export const redact = (text, max) => String(text ?? '')
   .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[removed]')
   .trim().slice(0, max);
 
-export function createLogs({ one, all, quietRun, bump, now, mode, say, sayAdmin, need, str }) {
+export function createLogs({ one, all, quietRun, bump, now, mode, ai, say, sayAdmin, need, str }) {
   const nameOf = (role, id) => {
     if (id === null || id === undefined) return null;
     if (role === 'driver') { const v = one('SELECT vehicle_number,driver FROM vehicles WHERE id=?', Number(id)); return v ? `${v.driver} (${v.vehicle_number})` : null; }
@@ -69,12 +69,12 @@ export function createLogs({ one, all, quietRun, bump, now, mode, say, sayAdmin,
     const last = Number(one("SELECT v FROM meta WHERE k='last_tick'")?.v) || null;
     const day = now() - DAY;
     const c = counts();
-    const claude = one("SELECT last_at FROM logs WHERE source='Claude' AND last_at>? ORDER BY last_at DESC", day);
+    const failed = one("SELECT last_at FROM logs WHERE source=? AND last_at>? ORDER BY last_at DESC", ai, day);
     const seen = (level) => one('SELECT count(*) n FROM logs WHERE level=? AND last_at>?', level, day).n;
     const checks = [
       { name: 'App and database', ok: true, text: 'Working' },
       { name: 'Background checks', ok: Boolean(last && now() - last < 5 * 60000), text: last ? 'Last ran' : 'Not run yet', at: last },
-      { name: 'Reading messages', ok: !claude, text: mode === 'claude' ? (claude ? 'Claude failed at times, so the app used its own rules instead' : 'Claude is connected') : 'Text patterns. Claude is not connected' },
+      { name: 'Reading messages', ok: mode === 'patterns' || !failed, text: mode === 'patterns' ? 'Text patterns. No AI is connected' : failed ? `${ai} failed at times, so the app used its own rules instead` : `${ai} is connected` },
       { name: 'Errors in the last 24 hours', ok: !seen('Error'), text: String(seen('Error')) },
       { name: 'Open problems', ok: !c.open_problems, text: String(c.open_problems) },
     ];

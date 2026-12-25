@@ -16,7 +16,7 @@ export class UserError extends Error { constructor(msg, status = 400) { super(ms
 const need = (ok, msg, status) => { if (!ok) throw new UserError(msg, status); };
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const HOLDS = ['match', 'vehicle', 'mismatch', 'safety', 'late'];
-const BY = { claude: 'Claude', rules: 'Fixed rules', admin: 'NGO admin' }; // who chose the hunger spot and the driver
+const BY = { rules: 'Fixed rules', admin: 'NGO admin' }; // who chose the hunger spot and the driver
 const CHOOSING_MS = 2 * MIN; // a choice that takes longer was interrupted, so the rules make it
 
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
@@ -53,7 +53,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     if (driver && o.vehicle_id) say('driver', o.vehicle_id, driver, { opp: o.id, ...extra });
   }
 
-  const logs = createLogs({ one, all, quietRun, bump: () => quietRun("UPDATE meta SET v=v+1 WHERE k='version'"), now, mode: reader.mode, say, sayAdmin, need, str });
+  const logs = createLogs({ one, all, quietRun, bump: () => quietRun("UPDATE meta SET v=v+1 WHERE k='version'"), now, mode: reader.mode, ai: reader.name, say, sayAdmin, need, str });
 
   const reports = createReports({ all, clock, now, itemText });
   function reportFor({ period, date, audience, donor_id } = {}) {
@@ -337,10 +337,10 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return { plans, current, best: plans.find((p) => !p.late) || current || plans[0] };
   }
 
-  /** Chooses the hunger spot and driver. If there is a real choice and Claude is available, it is left to Claude: see settle. */
+  /** Chooses the hunger spot and driver. If there is a real choice and an AI is available, it is left to the AI: see settle. */
   function assignSpot(id) {
     setOpp(id, { spot_by: null, driver_by: null, choice_reason: null });
-    if (!leaveToClaude(id, 'spot')) spotByRules(id);
+    if (!leaveToAi(id, 'spot')) spotByRules(id);
   }
   function spotByRules(id) {
     const o = getOpp(id);
@@ -445,7 +445,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   }
 
   const freeVehicles = () => all('SELECT * FROM vehicles WHERE available=1').filter((v) => !busy(v.id));
-  function assignVehicle(id) { if (!leaveToClaude(id, 'driver')) vehicleByRules(id); }
+  function assignVehicle(id) { if (!leaveToAi(id, 'driver')) vehicleByRules(id); }
   function vehicleByRules(id) {
     const o = getOpp(id);
     const plans = freeVehicles().map((v) => plan(o, v));
@@ -467,8 +467,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     say('donor', o.donor_id, `${id}: I've asked the NGO admin to confirm a vehicle. I'll tell you as soon as one is assigned.`, { opp: id });
   }
 
-  // ---------- letting Claude choose ----------
-  // The rules list what is allowed, Claude picks one, and the rules check the pick again before anyone is told.
+  // ---------- letting the AI choose ----------
+  // The rules list what is allowed, the AI picks one, and the rules check the pick again before anyone is told.
   // The database cannot wait for a reply, so the opportunity is marked first and settle() finishes the job.
   const toChoose = [];
   /** stage: spot = hunger spot and driver together, driver = only the driver, because the hunger spot is decided. */
@@ -482,13 +482,13 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     }
     return pairUp(places, freeVehicles(), (ids, v) => plan({ ...o, hungerspot_id: ids[0], second_spot_id: ids[1] || null }, v));
   }
-  function leaveToClaude(id, stage) {
+  function leaveToAi(id, stage) {
     if (!reader.canChoose() || !worthAsking(choicesFor(getOpp(id), stage))) return false;
     setOpp(id, { choosing: stage, choosing_at: now(), vehicle_id: null, driver_name: null });
     toChoose.push(id);
     return true;
   }
-  /** What Claude gets: record numbers, amounts, distances and times. No names, addresses, phone numbers or anything a person typed. */
+  /** What the AI gets: record numbers, amounts, distances and times. No names, addresses, phone numbers or anything a person typed. */
   function factsFor(o, options) {
     const minutes = (from, to) => Math.round((to - from) / MIN), week = now() - 7 * DAY;
     return {
@@ -510,7 +510,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   /** The admin reads names, not record numbers. */
   const withNames = (text, options) => options.reduce((t, { place, plan: p }) => place.ids.reduce((x, id) => x.replace(new RegExp(`\\b${id}\\b`, 'g'), () => one('SELECT name FROM hunger_spots WHERE id=?', id).name), t.replace(new RegExp(`\\bV${p.v.id}\\b`, 'g'), () => p.v.driver)), text);
 
-  /** Finishes the choices left to Claude. Whatever goes wrong, the rules choose, so no request is left waiting. */
+  /** Finishes the choices left to the AI. Whatever goes wrong, the rules choose, so no request is left waiting. */
   async function settle() {
     for (const id of toChoose.splice(0)) {
       const waiting = one('SELECT * FROM opportunities WHERE id=? AND choosing IS NOT NULL', id);
@@ -533,15 +533,15 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const pick = options.find((x) => x.key === option);
     if (!pick) {
       const because = why || 'its choice was no longer possible';
-      logs.record({ level: 'Warning', source: 'Claude', action: 'choose', message: `Claude did not choose for ${o.id}: ${because}. The fixed rules chose instead` });
-      setOpp(o.id, { choice_reason: `Claude did not choose: ${because}.` });
+      logs.record({ level: 'Warning', source: reader.name, action: 'choose', message: `${reader.name} did not choose for ${o.id}: ${because}. The fixed rules chose instead` });
+      setOpp(o.id, { choice_reason: `${reader.name} did not choose: ${because}.` });
       return stage === 'spot' ? spotByRules(o.id) : vehicleByRules(o.id);
     }
-    if (stage === 'spot') { setSpots(o, pick.place.ids); setOpp(o.id, { spot_by: BY.claude }); }
+    if (stage === 'spot') { setSpots(o, pick.place.ids); setOpp(o.id, { spot_by: reader.name }); }
     const text = withNames(reason, options);
     setOpp(o.id, { choice_reason: text || null });
-    giveVehicle(o.id, pick.plan.v.id, pick.plan, BY.claude);
-    sayAdmin(`${o.id}: Claude chose ${stage === 'spot' ? 'the hunger spot and the driver' : 'the driver'} from ${options.length} options that meet the rules.${text ? ` Its reason: ${text}` : ''}`, { opp: o.id });
+    giveVehicle(o.id, pick.plan.v.id, pick.plan, reader.name);
+    sayAdmin(`${o.id}: ${reader.name} chose ${stage === 'spot' ? 'the hunger spot and the driver' : 'the driver'} from ${options.length} options that meet the rules.${text ? ` Its reason: ${text}` : ''}`, { opp: o.id });
   }
 
   /** For two drops: how much goes where. */
@@ -738,7 +738,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const out = { total: { tokens: 0, cost: 0 }, donor: { tokens: 0, cost: 0 }, admin: { tokens: 0, cost: 0 }, driver: { tokens: 0, cost: 0 }, agent: { tokens: 0, cost: 0 }, estimated: false };
     for (const r of rows) for (const k of ['total', r.persona]) { out[k].tokens += r.tokens; out[k].cost += r.cost; }
     out.estimated = rows.some((r) => r.mode === 'estimate');
-    out.charged = rows.filter((r) => r.mode === 'claude').reduce((t, r) => t + r.cost, 0);
+    out.charged = rows.filter((r) => r.mode !== 'estimate').reduce((t, r) => t + r.cost, 0);
     return out;
   }
   const usd = (n) => `$${n.toFixed(n && n < 0.01 ? 5 : 2)}`;
@@ -746,7 +746,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const c = costOf(id);
     const part = (label, p) => `${label}: ${p.tokens.toLocaleString('en-IN')} tokens, ${usd(p.cost)}`;
     return [`Conversation cost for ${id}`, part('Total', c.total), part('Donor', c.donor), part('NGO admin', c.admin), part('Driver', c.driver), ...(c.agent.tokens ? [part('Choosing hunger spot and driver', c.agent)] : []),
-      ...(c.estimated ? [`Estimated from message length, because some messages were read without AI. Actual AI charge: ${usd(c.charged)}.`] : [])].join('\n');
+      ...(c.estimated ? [`Estimated from message length, because some messages were read without AI. Cost of the AI replies: ${usd(c.charged)}.`] : [])].join('\n');
   }
 
   // ---------- the admin's decisions ----------
@@ -1376,7 +1376,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const counting = role === 'driver' ? countingFor(userId) : null;
     const known = counting ? `${counting.stage === 'delivery' ? 'The driver has picked up the food and is delivering it.' : 'The driver is collecting food.'} ${CHECK[counting.asked] ? `The agent asked: ${CHECK[counting.asked].ask}` : ASKED[counting.asked] || 'The agent has not asked anything.'} The donor's estimate, or the amounts collected if it is picked up, and what is counted so far: ${JSON.stringify(counting)}` : a ? `The agent is adding a new ${ADDING[a.kind].label} and asked for: ${a.asked}. Details so far: ${JSON.stringify(a.data)}` : role === 'admin' && about ? `The admin picked the opportunity ${str(about, 20)}. "The driver", "the donor" or "it" without a name refers to that opportunity.` : context;
     const { parsed, usage, problem } = !text ? { parsed: { intent: 'photo', items: [], check: {} } } : await reader.read({ role, text, now: now(), context: known, adding, counting });
-    if (problem) logs.record({ level: 'Warning', source: 'Claude', role, user: userId, action: 'chat', message: problem });
+    if (problem) logs.record({ level: 'Warning', source: reader.name, role, user: userId, action: 'chat', message: problem });
     return tx(() => {
       say(role, userId, text, { sender: 'user' });
       const typed = Number(one('SELECT last_insert_rowid() id').id);

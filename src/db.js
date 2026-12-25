@@ -113,7 +113,7 @@ export function initDb(db, { records, adminPassword }) {
       db.exec('ALTER TABLE approvals ADD COLUMN plan TEXT');
       db.prepare("INSERT INTO meta VALUES ('approval_plan','1')").run();
     }
-    // Who chose the hunger spot and the driver, and why. "choosing" is set while Claude is being asked.
+    // Who chose the hunger spot and the driver, and why. "choosing" is set while the AI is being asked.
     if (!db.prepare("SELECT 1 FROM meta WHERE k='chosen_by'").get()) {
       for (const c of ['choosing TEXT', 'choosing_at INTEGER', 'spot_by TEXT', 'driver_by TEXT', 'choice_reason TEXT']) db.exec(`ALTER TABLE opportunities ADD COLUMN ${c}`);
       db.prepare("INSERT INTO meta VALUES ('chosen_by','1')").run();

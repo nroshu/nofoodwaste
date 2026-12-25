@@ -7,6 +7,7 @@ import sample from '../seed/sample.json';
 import { initDb } from './db.js';
 import { createClock } from './clock.js';
 import { createReader } from './reader.js';
+import { cloudflareAi, unitsToday } from './cloudflare-ai.js';
 import { createAgent } from './agent.js';
 import { createApp, HEADERS } from './app.js';
 import { openPractice, practiceDoor, isPractice, PRACTICE_MS } from './practice.js';
@@ -35,7 +36,8 @@ export class FoodRescue extends DurableObject {
     initDb(db, { records: sample, adminPassword: env.ADMIN_PASSWORD });
     const clock = createClock(config.time_zone);
     const client = env.ANTHROPIC_API_KEY ? new Anthropic({ apiKey: env.ANTHROPIC_API_KEY }) : null;
-    this.agent = createAgent({ db, clock, reader: createReader({ config, client, clock }), rules: config.rules });
+    const cloudflare = env.AI && config.cloudflare_ai?.model ? cloudflareAi(env.AI, config.cloudflare_ai, () => unitsToday(db, Date.now())) : null;
+    this.agent = createAgent({ db, clock, reader: createReader({ config, client, cloudflare, clock }), rules: config.rules });
     this.app = createApp({ agent: this.agent });
     ctx.blockConcurrencyWhile(async () => { if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + 60000); });
   }

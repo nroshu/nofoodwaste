@@ -3,6 +3,11 @@
   "effort": "low",
   "claude_wait_seconds": 15,
   "claude_chooses": true,
+  "cloudflare_ai": {
+    "model": "@cf/google/gemma-4-26b-a4b-it",
+    "neurons_per_million_tokens": { "input": 9091, "output": 27273 },
+    "daily_units": 9000
+  },
   "time_zone": "Asia/Kolkata",
   "usd_per_million_tokens": {
     "claude-opus-5-6": { "input": 4.0, "output": 20.0 },

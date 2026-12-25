@@ -48,7 +48,7 @@ function review(o, { act }) {
 
 // ---------- logs ----------
 let logs = null, level = '', logBox = null;
-const LEVELS = [['', 'Errors, warnings and notices'], ['Error', 'Errors: something in the app failed'], ['Warning', 'Warnings: sign-in problems, or Claude not answering'], ['Notice', 'Notices: something the app did not allow']];
+const LEVELS = [['', 'Errors, warnings and notices'], ['Error', 'Errors: something in the app failed'], ['Warning', 'Warnings: sign-in problems, or the AI not answering'], ['Notice', 'Notices: something the app did not allow']];
 const resolve = (i, act) => { const d = dialog(`Resolve ${i.ref}`, facts([['From', i.who], ['About', i.opportunity_id], ['Problem', h('span', { class: 'pre' }, i.text)]]),
   form([h('label', {}, 'Your answer, which they will see in their chat', h('textarea', { name: 'note', required: true, maxLength: 500, rows: 3 }))], 'Send and mark resolved', async (f) => { await act('issue-resolve', { id: i.id, note: f.note }); d.close(); })); };
 const logDetail = (l) => dialog(`${l.level} ${l.ref}`, facts([['What happened', l.message], ['Who', l.who], ['Doing', l.action], ['Where', l.source], ['Times', String(l.n)], ['First', fmt(l.first_at)], ['Last', fmt(l.last_at)]]), l.detail && h('div', {}, h('h3', {}, 'Technical details'), h('pre', { class: 'trace' }, l.detail)));
@@ -125,7 +125,7 @@ const views = {
   table(['From', 'To', '#Km', 'Source'], s.distances.map((x) => tr(x.a, x.b, { num: x.km }, x.source)))],
   costs(s) {
     const cell = (c) => ({ num: `${c.tokens} · ${usd(c.cost)}` });
-    return [h('section', { class: 'card' }, h('p', {}, s.reader === 'claude' ? 'Tokens and costs come from each Claude reply. A message that Claude could not read is estimated from its length.' : 'Claude is not connected, so nothing is charged. These are estimates from message length at the configured prices.'), h('p', { class: 'soft' }, 'Chat messages use tokens. With Claude connected, so does choosing a hunger spot and driver, shown under Agent.')),
+    return [h('section', { class: 'card' }, h('p', {}, s.reader === 'claude' ? 'Tokens and costs come from each Claude reply. A message that Claude could not read is estimated from its length.' : s.reader === 'cloudflare' ? 'Cloudflare AI reads the messages that the app\'s own text matching is unsure of. Its costs come from each reply and are covered by Cloudflare\'s free daily units. The other messages are not charged: their cost is an estimate from message length at Claude\'s prices.' : 'No AI is connected, so nothing is charged. These are estimates from message length at the configured prices.'), h('p', { class: 'soft' }, 'Chat messages use tokens. With an AI connected, so does choosing a hunger spot and driver, shown under Agent.')),
       s.opportunities.length ? table(['ID', 'Status', '#Total', '#Donor', '#NGO admin', '#Driver', '#Agent', ''], s.opportunities.map((o) => tr(o.id, tag(o.status), cell(o.cost.total), cell(o.cost.donor), cell(o.cost.admin), cell(o.cost.driver), cell(o.cost.agent), o.cost.estimated ? 'Estimate' : ''))) : null].filter(Boolean);
   },
   account: (s, t) => [h('section', { class: 'card' }, h('h3', {}, 'Change password'), form([h('div', { class: 'fields' }, field('Current password', 'current', { type: 'password', required: true, autocomplete: 'current-password' }), field('New password, at least 10 characters', 'password', { type: 'password', required: true, minLength: 10, autocomplete: 'new-password' }))], 'Change password', (f) => t.act('password', f)))],

@@ -1,5 +1,5 @@
-// The options Claude may choose from when it picks a hunger spot and a driver.
-// The rules make this list, so every option on it is allowed: Claude cannot choose anything else.
+// The options the AI may choose from when it picks a hunger spot and a driver.
+// The rules make this list, so every option on it is allowed: the AI cannot choose anything else.
 
 const MAX_SPOTS = 5, MAX_DRIVERS = 8;
 

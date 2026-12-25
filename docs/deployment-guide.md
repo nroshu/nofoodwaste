@@ -29,7 +29,8 @@ When the app runs on your own computer, the addresses are `http://localhost:8787
 | Pages (HTML, CSS, scripts) | The `public/` folder, served by the Worker |
 | The agent and its rules | One Cloudflare Worker named `nofoodwaste`, from `src/worker.js` |
 | Database and photos | One Durable Object, `FoodRescue`, inside Cloudflare |
-| Practice chats | One small Durable Object, `PracticeChat`, for each visitor. It deletes itself after an hour. At most 20 can be started from one internet address in 15 minutes, and 100 a day. They never use Claude |
+| Practice chats | One small Durable Object, `PracticeChat`, for each visitor. It deletes itself after an hour. At most 20 can be started from one internet address in 15 minutes, and 100 a day. They never use AI |
+| Cloudflare AI | An open model on Workers AI, through the `AI` binding. It reads unclear messages and chooses hunger spots and drivers, within the free daily units. The model and the daily limit are in `config.json` |
 | Passwords and keys | Cloudflare secrets, never in the code |
 | Settings | `wrangler.jsonc` for Cloudflare, `config.json` for the agent's limits |
 
@@ -148,7 +149,7 @@ Never share `.env` or add it to Git.
 | Name | Needed? | What it does |
 | --- | --- | --- |
 | `ADMIN_PASSWORD` | Yes | Sets the first NGO admin password. After that, change the password on the **Account** tab |
-| `ANTHROPIC_API_KEY` | No | Lets Claude read the chat messages and choose hunger spots and drivers, which is charged to your Anthropic account. Without it, the app uses text patterns and fixed rules |
+| `ANTHROPIC_API_KEY` | No | Lets Claude read the chat messages and choose hunger spots and drivers, which is charged to your Anthropic account. Without it, the app uses Cloudflare AI, which needs no key |
 
 The live app has only `ADMIN_PASSWORD` today. To add the key:
 

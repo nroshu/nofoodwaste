@@ -12,7 +12,8 @@ export function cleanCheck(c) {
   const out = {};
   for (const [k, { values }] of Object.entries(CHECK)) {
     const v = String(c?.[k] ?? '').trim();
-    if (values ? values.includes(v) : v) out[k] = v.slice(0, 80);
+    // An AI may write "Not stated" where the message has no answer. That is not an answer: the driver must still be asked.
+    if (values ? values.includes(v) : v && !/^(?:not (?:stated|given|mentioned|known|specified|provided)|null|none|unknown|n\/?a|-)\.?$/i.test(v)) out[k] = v.slice(0, 80);
   }
   return out;
 }

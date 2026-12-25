@@ -1,5 +1,5 @@
 // Answers questions about the records: the admin's about all of them, a donor's or driver's about their own opportunities. It only reads, and passwords are never among the fields.
-// A question becomes { table, fields, filters, mention, order }, written by the text patterns here or by Claude.
+// A question becomes { table, fields, filters, mention, order }, written by the text patterns here or by the AI.
 import { normName } from './rules.js';
 
 const DAY = 86400000;

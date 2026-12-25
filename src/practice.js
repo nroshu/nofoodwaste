@@ -1,5 +1,5 @@
 // The practice chat at /try: no sign-up, made-up records, and its own throwaway database for each visitor.
-// It never touches the real records, and it always reads messages with text patterns, so it can never spend money on Claude.
+// It never touches the real records, and it always reads messages with text patterns, so it can never spend anything on AI.
 import { newToken } from './auth.js';
 import { initDb } from './db.js';
 import { createReader } from './reader.js';

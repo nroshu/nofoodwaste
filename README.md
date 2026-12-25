@@ -30,9 +30,21 @@ You can also add donors, hunger spots and drivers by chatting with the agent on 
 
 Drivers work the same way: open Vehicles and drivers and choose **Setup code**. On the Driver page, the driver chooses **I have a setup code** and sets a password. Codes work once, for 24 hours. Adding a vehicle, or changing a driver's name, also gives a code, and a name change stops the old driver's password.
 
+## Cloudflare AI (on by default on Cloudflare)
+
+On Cloudflare, the agent uses an open model on Cloudflare Workers AI, Gemma 4 26B, within the account's free daily units. No key is needed. It does not run with `npm start` on your computer.
+
+- **Reading messages:** simple text patterns read each message first. The AI is asked only where they are unsure, such as "twenty five kilos left from the wedding, come anytime". An amount or time it gives is used only if it is in the message, and it can never confirm or approve anything.
+- **Choosing the hunger spot and driver:** it works as described for Claude below.
+- **Cost:** the app stops asking at 9,000 units a day, below Cloudflare's 10,000 free ones, and starts again at midnight UTC. Change this with `daily_units` under `cloudflare_ai` in `config.json`. Other apps in the same Cloudflare account share the free units and are not counted here. Above 10,000, a Workers Paid plan is charged.
+- **If it stops:** text patterns and fixed rules take over, and the reason is on the **Logs** tab.
+- **To turn it off:** remove `cloudflare_ai` from `config.json`.
+
 ## Connect Claude (optional)
 
-Without a key, the agent reads chat messages with simple text patterns, and the cost report is an estimate. To have Claude read messages and report real token counts:
+A Claude key takes the place of Cloudflare AI, and reads every message.
+
+With no AI, the agent reads chat messages with simple text patterns, and the cost report is an estimate. To have Claude read messages and report real token counts:
 
 1. Run `npm install` in this folder.
 2. Add your API key to `.env`.
@@ -83,7 +95,7 @@ The **Speak** button in the chat turns spoken English into text in the message b
 
 A driver can choose **Share my live location** on their page. The browser then sends the vehicle's position about every 30 seconds.
 
-- **Choosing a vehicle:** the nearest free vehicle that can deliver in time is chosen, unless Claude is connected and chooses another that can. A live location is used if there is one from the last 10 minutes, otherwise the last known pincode.
+- **Choosing a vehicle:** the nearest free vehicle that can deliver in time is chosen, unless an AI is connected and chooses another that can. A live location is used if there is one from the last 10 minutes, otherwise the last known pincode.
 - **Times:** each new position updates the expected pickup and drop times. They use a straight line plus 40% and the average speed in `config.json`, not traffic or real roads.
 - **Who sees it:** the NGO admin, and the donor only while that vehicle is on their pickup. Only the latest position is kept. It is deleted when the driver stops sharing or signs out, or after a day.
 - **Limit:** a web page can only send a location while it is open and the phone is awake.
