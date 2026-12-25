@@ -525,6 +525,70 @@ test('whole flow by chat: request, pickup, delivery, closure and cost report', a
   w.close();
 });
 
+test('logs: errors, reported problems and health are for the admin only', async () => {
+  const w = await world();
+  const d3 = await w.donor('DN3'), d5 = await w.donor('DN5');
+  // A failure inside the app: the person gets a reference, the admin gets the cause, and secrets are removed.
+  const fakeKey = ['sk', 'ant', 'abcdefghijkl'].join('-'), real = w.agent.donorState;
+  w.agent.donorState = () => { throw new Error('disk failed password="hunter2 x" for a@b.example 98765 43210 ' + fakeKey); };
+  const bad = await d3('state'); await d3('state');
+  w.agent.donorState = real;
+  assert.equal(bad.code, 500);
+  assert.match(bad.error, /reference E\d+/);
+  assert.doesNotMatch(bad.error, /disk/);
+  let l = await w.admin('logs', {});
+  const e = l.logs.find((x) => x.level === 'Error');
+  assert.ok(bad.error.includes(e.ref));
+  assert.deepEqual([e.n, e.action], [2, 'load the page']);
+  assert.match(e.who, /DN3/);
+  assert.match(e.message, /disk failed/);
+  assert.doesNotMatch(JSON.stringify(e), /hunter2|a@b|43210|abcdefghijkl/);
+  assert.equal((await w.admin('state')).alerts.new_errors, 1);
+  await w.admin('logs-checked', {});
+  assert.equal((await w.admin('state')).alerts.new_errors, 0);
+  // Errors in the page, limited so that one browser cannot flood the log.
+  for (let i = 0; i < 25; i++) await d3('page-error', { message: `page broke ${'abcdefghijklmnopqrstuvwxyz'[i]}`, detail: 'at x' });
+  assert.equal((await w.admin('logs', {})).logs.filter((x) => x.source === 'Page').length, 20);
+  // Wrong sign-ins never store what was typed.
+  await w.person('donor')('login', { user: 'my-secret-pass', password: 'x' });
+  await w.person('donor')('login', { user: 'DN5', password: 'other-secret' });
+  l = await w.admin('logs', {});
+  assert.doesNotMatch(JSON.stringify(l), /my-secret-pass|other-secret/);
+  assert.ok(l.logs.some((x) => x.source === 'Sign-in' && /DN5/.test(x.who)));
+  // Reported by chat and by button; answered in that person's chat only.
+  await d3('chat', { text: 'the app is not working, photos are stuck' });
+  assert.match((await d3('state')).messages.at(-1).text, /problem P1/);
+  await d5('chat', { text: 'I want to report a problem' });
+  assert.equal((await d5('state')).messages.at(-1).actions[0].type, 'report');
+  assert.equal((await d5('report', { text: 'The driver did not come', opportunity_id: 'OPP9999' })).ref, 'P2');
+  l = await w.admin('logs', {});
+  assert.deepEqual(l.issues.map((i) => [i.ref, i.status, i.opportunity_id]), [['P2', 'Open', null], ['P1', 'Open', null]]);
+  assert.equal((await w.admin('issue-resolve', { id: 1, note: '' })).code, 400);
+  await w.admin('issue-resolve', { id: 1, note: 'Fixed, please refresh' });
+  assert.match((await d3('state')).messages.at(-1).text, /P1.*Fixed, please refresh/);
+  assert.doesNotMatch(JSON.stringify(await d5('state')), /P1|please refresh/);
+  await w.admin('chat', { text: 'any errors or problems?' });
+  assert.match((await w.admin('state')).messages.at(-1).text, /P2.*did not come/);
+  // Nobody else can open the logs.
+  assert.equal((await d3('logs', {})).code, 404);
+  assert.equal((await w.person('admin')('logs', {})).code, 401);
+  assert.equal((await d3('issue-resolve', { id: 2, note: 'x' })).code, 404);
+  assert.doesNotMatch(JSON.stringify(await d3('state')), /alerts|new_errors/);
+  // Background checks.
+  w.agent.safeTick();
+  assert.equal((await w.admin('logs', {})).health.checks.find((c) => c.name === 'Background checks').ok, true);
+  w.close();
+});
+
+test('a problem is told apart from food, food checks and records', () => {
+  const read = (role, text, more = {}) => readWithPatterns({ role, text, now: NOON, clock: zone, ...more }).intent;
+  for (const t of ['the app is not working', 'my vehicle broke down', 'I am facing an issue with the map', 'upload failed', 'there is a problem', 'photo not uploading', "I can't log in on my phone"]) assert.equal(read('driver', t), 'problem', t);
+  for (const t of ['25 kg rice ready now, we have a problem with our fridge', 'where is my food', 'my past requests', 'yes', 'is there any problem with my pickup']) assert.notEqual(read('donor', t), 'problem', t);
+  for (const t of ['no issues, all good', 'there is a problem, it smells bad', 'delivered', 'delivered, photo failed to send', 'collected 20 kg rice']) assert.notEqual(read('driver', t), 'problem', t);
+  for (const t of ['any errors?', 'is the app working', 'show logs', 'any problems reported']) assert.equal(read('admin', t), 'health', t);
+  for (const t of ['how do I log in', 'close OPP0001', 'phone of DN4']) assert.notEqual(read('admin', t), 'health', t);
+});
+
 test('each person sees only what they should', async () => {
   const w = await world();
   const d3 = await w.donor('DN3'), d5 = await w.donor('DN5');

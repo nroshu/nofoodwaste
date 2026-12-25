@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, role TEXT, user_id TEXT, expires_at INTEGER);
 CREATE TABLE IF NOT EXISTS tries (k TEXT PRIMARY KEY, n INTEGER, until INTEGER);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT, action TEXT, detail TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, level TEXT, source TEXT, who TEXT, action TEXT, message TEXT, detail TEXT,
+  n INTEGER DEFAULT 1, checked INTEGER DEFAULT 0, first_at INTEGER, last_at INTEGER);
+CREATE TABLE IF NOT EXISTS issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, user_id TEXT, who TEXT, opportunity_id TEXT, text TEXT,
+  status TEXT, note TEXT, created_at INTEGER, resolved_at INTEGER);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE INDEX IF NOT EXISTS usage_by_opp ON usage (opportunity_id);
 CREATE INDEX IF NOT EXISTS photos_by_opp ON photos (opportunity_id);

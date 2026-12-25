@@ -5,6 +5,7 @@ import { hashPassword, checkPassword, normalizeVehicle, newToken, sha256 } from 
 import { mergeCount, compareCount, UNNAMED } from './count.js';
 import { CHECK, nextCheck, cleanCheck, checkText, badAnswers } from './check.js';
 import { answerQuestion, answerOwnQuestion, namesRecord } from './lookup.js';
+import { createLogs } from './logs.js';
 import { matchSpot, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
 export class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
@@ -45,6 +46,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     if (donor) say('donor', o.donor_id, donor, { opp: o.id, ...extra });
     if (driver && o.vehicle_id) say('driver', o.vehicle_id, driver, { opp: o.id, ...extra });
   }
+
+  const logs = createLogs({ one, all, quietRun, bump: () => quietRun("UPDATE meta SET v=v+1 WHERE k='version'"), now, mode: reader.mode, say, sayAdmin, need, str });
 
   /** Section 14: what it knows, what it doesn't, and the best options. */
   function raise(kind, { opp = null, subject = null, title, knows, unknown, options }) {
@@ -670,16 +673,29 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     });
   }
 
+  /** Runs the background checks. A failure is logged, and the next run tries again. */
+  function safeTick() {
+    try { tick(); quietRun("INSERT OR REPLACE INTO meta VALUES ('last_tick',?)", String(now())); } catch (e) { console.error(e); logs.record({ source: 'Background', action: 'background checks', message: e.message, detail: e.stack }); }
+  }
+
   // ---------- chat ----------
+  function problemChat(role, userId, text, opp, added) {
+    const detail = text.replace(/^\s*(?:(?:please|hi|hello|hey|i|we|want|need|would|like|to|can|could|have|having|facing|there|is|are|'s|a|an|the|some|report|raise|log|problems?|issues?|complaints?|errors?|bugs?)\b[\s,.:!-]*)+/i, '');
+    if (detail.length < 5) return { opp, text: 'What is the problem? Choose the button and describe it. It goes straight to the NGO admin.', actions: [{ type: 'report', label: 'Report a problem' }] };
+    const r = logs.report(role, userId, { text, opportunity_id: opp });
+    return { opp: r.opp || opp, dropPhotos: true, text: `I've sent this to the NGO admin as problem ${r.ref}. The answer will appear here.${added ? ' I can\'t attach photos to a problem, so I haven\'t kept that one.' : ''}` };
+  }
+
   const HELP = {
-    donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "driver\'s phone number", "my past requests" or "how much did I donate this month".',
-    driver: 'I can show your current job, record that you accept it, compare the food you collect with the donor\'s estimate, and record your pickup and delivery. When you collect the food, tell me the amounts, for example "collected 25 kg rice and 10 kg dal" or "same as estimated", answer the food check, and send a photo with the photo button. When you have handed it over, say "delivered" and send a photo. You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday".',
-    admin: 'I can answer questions about the records, add donors, hunger spots and drivers, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "phone of DN4", "which drivers are free", "add a hunger spot", "add a driver", "what is pending" or "status OPP0001".',
+    donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "driver\'s phone number", "my past requests" or "how much did I donate this month". If something is wrong, tell me the problem and I\'ll send it to the NGO admin.',
+    driver: 'I can show your current job, record that you accept it, compare the food you collect with the donor\'s estimate, and record your pickup and delivery. When you collect the food, tell me the amounts, for example "collected 25 kg rice and 10 kg dal" or "same as estimated", answer the food check, and send a photo with the photo button. When you have handed it over, say "delivered" and send a photo. You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday". If something is wrong, tell me the problem and I\'ll send it to the NGO admin.',
+    admin: 'I can answer questions about the records, add donors, hunger spots and drivers, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "phone of DN4", "which drivers are free", "add a hunger spot", "add a driver", "what is pending", "status OPP0001" or "any errors or problems".',
   };
   const OUT_OF_SCOPE = 'I can only help with food rescue, so I can\'t answer that.';
   const statusLine = (o) => `${o.id}: ${o.status}. ${itemText(JSON.parse(o.actual_count || o.estimated_count))} from ${o.donor_name}${o.spot_name ? ` to ${o.spot_name}` : ', hunger spot not decided yet'}${o.driver_name ? `, ${o.driver_name}` : ''}.${openHolds(o.id).length ? ' Waiting for the NGO admin.' : ''}`;
 
-  function donorChat(userId, p) {
+  function donorChat(userId, p, text) {
+    if (p.intent === 'problem') return problemChat('donor', userId, text, p.opportunity_id || one("SELECT id FROM opportunities WHERE donor_id=? AND status<>'Closed' ORDER BY n DESC", userId)?.id);
     const draft = one('SELECT * FROM drafts WHERE donor_id=?', userId);
     if (draft?.duplicate_of && ['yes', 'no'].includes(p.intent)) {
       const r = answerDuplicate(userId, p.intent === 'yes');
@@ -840,7 +856,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   }
 
   /** added: how many photos came with this message. */
-  function driverChat(userId, p, added = 0) {
+  function driverChat(userId, p, added = 0, text = '') {
+    if (p.intent === 'problem') return problemChat('driver', userId, text, p.opportunity_id || jobOf(userId)?.id, added);
     const o = one("SELECT * FROM opportunities WHERE vehicle_id=? AND status IN ('Requested','In-Progress') ORDER BY n DESC", Number(userId));
     if (p.intent === 'help' && !added) return { opp: o?.id, text: HELP.driver };
     if (p.intent === 'other' && !added) return { opp: o?.id, text: OUT_OF_SCOPE };
@@ -1060,6 +1077,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         const t = one('SELECT COALESCE(SUM(input_tokens+output_tokens),0) k, COALESCE(SUM(cost_usd),0) c FROM usage');
         return { text: `All conversations so far: ${t.k.toLocaleString('en-IN')} tokens, ${usd(t.c)}. The Costs tab shows each opportunity.`, actions: [{ type: 'tab', tab: 'costs', label: 'Open costs' }] };
       }
+      case 'health': return { ...at, text: logs.summary(), actions: [{ type: 'tab', tab: 'logs', label: 'Open logs' }] };
       case 'summary': return { ...at, text: weeklyText() };
       case 'status': {
         const list = o ? [o] : all("SELECT * FROM opportunities WHERE status<>'Closed' ORDER BY n DESC LIMIT 10");
@@ -1084,7 +1102,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const adding = a && { kind: a.kind, asked: a.asked };
     const counting = role === 'driver' ? countingFor(userId) : null;
     const known = counting ? `${counting.stage === 'delivery' ? 'The driver has picked up the food and is delivering it.' : 'The driver is collecting food.'} ${CHECK[counting.asked] ? `The agent asked: ${CHECK[counting.asked].ask}` : ASKED[counting.asked] || 'The agent has not asked anything.'} The donor's estimate, or the amounts collected if it is picked up, and what is counted so far: ${JSON.stringify(counting)}` : a ? `The agent is adding a new ${ADDING[a.kind].label} and asked for: ${a.asked}. Details so far: ${JSON.stringify(a.data)}` : role === 'admin' && about ? `The admin picked the opportunity ${str(about, 20)}. "The driver", "the donor" or "it" without a name refers to that opportunity.` : context;
-    const { parsed, usage } = !text ? { parsed: { intent: 'photo', items: [], check: {} } } : await reader.read({ role, text, now: now(), context: known, adding, counting });
+    const { parsed, usage, problem } = !text ? { parsed: { intent: 'photo', items: [], check: {} } } : await reader.read({ role, text, now: now(), context: known, adding, counting });
+    if (problem) logs.record({ level: 'Warning', source: 'Claude', role, user: userId, action: 'chat', message: problem });
     return tx(() => {
       say(role, userId, text, { sender: 'user' });
       const typed = Number(one('SELECT last_insert_rowid() id').id);
@@ -1095,7 +1114,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         need(waitingPhotos(o.id).length + sent.length <= MAX_PHOTOS, `You can send up to ${MAX_PHOTOS} photos for one pickup or delivery.`);
         ids = sent.map((p) => savePhoto(o, 'waiting', p, o.driver_name));
       }
-      const r = role === 'donor' ? donorChat(userId, parsed) : role === 'driver' ? driverChat(userId, parsed, ids.length) : adminChat(parsed, about && one('SELECT id FROM opportunities WHERE id=?', about)?.id, text);
+      const r = role === 'donor' ? donorChat(userId, parsed, text) : role === 'driver' ? driverChat(userId, parsed, ids.length, text) : adminChat(parsed, about && one('SELECT id FROM opportunities WHERE id=?', about)?.id, text);
       if (r.opp) run('UPDATE messages SET opportunity_id=? WHERE id=?', r.opp, typed);
       if (r.dropPhotos) for (const id of ids.splice(0)) run('DELETE FROM photos WHERE id=?', id);
       if (ids.length) run('UPDATE messages SET photos=? WHERE id=?', JSON.stringify(ids), typed);
@@ -1133,7 +1152,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   function adminState() {
     return {
       default_password: Boolean(one('SELECT 1 FROM admins WHERE is_default=1')),
-      reader: reader.mode,
+      reader: reader.mode, alerts: logs.counts(),
       approvals: all('SELECT * FROM approvals ORDER BY id DESC LIMIT 100').map((a) => ({ ...a, options: JSON.parse(a.options).map((o) => o.label) })),
       donors: all('SELECT id,name,address,pincode,map_link,status,contact_name,phone, pass_hash IS NOT NULL AS has_password, created_by FROM donors ORDER BY rowid'),
       spots: all('SELECT * FROM hunger_spots ORDER BY rowid'),
@@ -1165,6 +1184,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     need(ok, 'The user ID or password is not right.', 401);
     const token = newToken();
     quietRun('INSERT INTO sessions VALUES (?,?,?,?)', sha256(token), role, String(id), now() + SESSION_MS);
+    quietRun('INSERT INTO audit (who,action,detail,created_at) VALUES (?,?,?,?)', role === 'driver' ? normalizeVehicle(user) : String(id), 'signed in', '', now());
+    quietRun("DELETE FROM audit WHERE action='signed in' AND created_at<?", now() - 30 * DAY);
     return token;
   }
   function session(role, token) {
@@ -1173,6 +1194,11 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     if (!s) return null;
     if (role === 'donor' && one('SELECT status FROM donors WHERE id=?', s.user_id)?.status !== 'Approved') return null;
     return s.user_id;
+  }
+  /** A sign-in problem is logged with the account only if it exists: people sometimes type a password in the wrong box. */
+  function signInProblem(role, account, message, action = 'sign in') {
+    const id = role === 'driver' ? one('SELECT id FROM vehicles WHERE vehicle_number=?', normalizeVehicle(account))?.id : role === 'donor' ? one('SELECT id FROM donors WHERE id=?', str(account, 10).toUpperCase())?.id : one('SELECT username FROM admins WHERE username=?', str(account, 40))?.username;
+    logs.record({ level: 'Warning', source: 'Sign-in', role, user: id ?? null, action, message: id === undefined ? `${message} The account name was not recognised.` : message });
   }
   // Kept in the database, so a restart does not hand out fresh tries.
   const tries = (k) => one('SELECT n FROM tries WHERE k=? AND until>?', k, now())?.n ?? 0;
@@ -1193,5 +1219,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     submitRequest, answerDuplicate, acknowledge, pickup, deliver, saveDonor, setDonorStatus, donorSetupCode, saveSpot, setSpotStatus,
     saveVehicle, driverSetupCode, driverSetPassword, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText,
     sendWeekly: () => sayAdmin(weeklyText()),
+    safeTick, record: logs.record, signInProblem, logsView: logs.view, markChecked: logs.markChecked,
+    report: (role, me, b) => tx(() => { const { ref, opp } = logs.report(role, me, b); say(role, me, `Your problem is with the NGO admin as ${ref}. The answer will appear here.`, { opp }); return { ref }; }),
+    resolveIssue: (id, note) => tx(() => { logs.resolve(id, note); audit('admin', 'problem resolved', `P${Number(id)}`); }),
   };
 }

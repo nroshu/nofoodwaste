@@ -7,9 +7,9 @@ import { readCheck, cleanCheck, CHECK } from './check.js';
 import { readQuestion, readOwnQuestion, OWN, ASKING, TABLES, FIELD_NAMES, OPS } from './lookup.js';
 
 export const INTENTS = {
-  donor: ['request', 'status', 'query', 'yes', 'no', 'help', 'other'],
-  driver: ['ack', 'pickup', 'compare', 'yes', 'no', 'deliver', 'status', 'query', 'help', 'other'],
-  admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'query', 'add_donor', 'add_spot', 'add_vehicle', 'answer', 'skip', 'change', 'yes', 'cancel', 'help', 'other'],
+  donor: ['request', 'status', 'query', 'yes', 'no', 'problem', 'help', 'other'],
+  driver: ['ack', 'pickup', 'compare', 'yes', 'no', 'deliver', 'status', 'query', 'problem', 'help', 'other'],
+  admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'health', 'query', 'add_donor', 'add_spot', 'add_vehicle', 'answer', 'skip', 'change', 'yes', 'cancel', 'help', 'other'],
 };
 
 const EMPTY = { items: [], servings: null, ready_by: null, safe_until: null, pickup_location: null, opportunity_id: null, target_id: null, reason: null, place: {}, field: null, query: null, check: {} };
@@ -133,6 +133,14 @@ function readAnswer(t, asked) {
   return { intent: 'answer', place: readField(asked, t) };
 }
 
+/** "the app is not working", "I want to report a problem", "my vehicle broke down" */
+const reportsProblem = (t) => !/^\s*(?:i\s+(?:have\s+|'ve\s+)?)?(?:delivered|collected|picked\s+up)\b|\b(?:is|are)\s+there\s+(?:any|a|an|some)\b|^\s*any\b/i.test(t)
+  && !/\d\s*(?:kgs?|kilos?|g|grams?|plates?|packets?|boxes|trays?|pieces?|litres?)\b/i.test(t) && !/\b(?:smell\w*|spoil\w*|stale|rotten|sour|off)\b/i.test(t) && (/\b(?:report|raise|log|have|having|facing|got|there(?:'s| is| are))\b.{0,30}\b(?:problems?|issues?|complaints?|bugs?|errors?)\b/i.test(t) && !/\b(?:no|without)\s+(?:problems?|issues?|complaints?|errors?)\b/i.test(t)
+  || /^\s*(?:problem|issue|complaint)\b/i.test(t) || /\b(?:problem|issue|complaint)\s+(?:with|about)\b/i.test(t)
+  || /\b(?:app|page|site|website|button|chat|login|sign[- ]?in|photos?|upload|map|link|password|form)\b.{0,40}\b(?:not\s+(?:working|loading|opening|sending|uploading)|isn'?t\s+(?:working|loading)|doesn'?t\s+(?:work|load|open|send)|crash\w*|stuck|broken|fail(?:s|ed|ing)?|errors?)\b/i.test(t)
+  || /\b(?:brok(?:e|en)\s+down|breakdown|accident|punctured?|flat\s+tyre|complain|rude|misbehav\w*|(?:did\s*n[o']?t|did\s+not|never)\s+(?:come|came|turn(?:ed)?\s+up|show(?:ed)?\s+up))\b/i.test(t)
+  || /\b(?:can'?t|cannot|can\s+not|unable\s+to)\s+(?:log\s*-?in|sign\s*-?in|upload|open|send)\b/i.test(t));
+
 /** adding: what the agent is waiting for when the admin is adding a record, as { asked }. counting: the driver's job, as { stage: 'pickup' | 'delivery', foods, asked }. */
 export function readWithPatterns({ role, text, now, clock = createClock(), adding = null, counting = null }) {
   const out = { ...EMPTY, intent: 'other', items: [] };
@@ -176,6 +184,7 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
   if (reason) out.reason = reason[1].trim();
 
   if (role !== 'admin') {
+    if (reportsProblem(t)) return { ...out, items: [], check: {}, intent: 'problem' };
     if (has(/^\s*what (?:can|do) you do\b/i)) return { ...out, intent: 'help' };
     if (role === 'driver' && asksToCompare(t)) return { ...out, items: [], intent: 'compare' };
     const waiting = counting?.asked;
@@ -218,6 +227,7 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
     const q = readQuestion(t, { now, clock });
     const statusOnly = (opp || /^\s*(?:(?:what(?:'s| is)|show|give me)\s+)?(?:the\s+)?(?:current\s+)?status(?:\s+update)?\s*[?.!]*\s*$/i.test(t)) && !q?.table && (q?.fields || []).every((f) => f === 'status');
     if (has(/^\s*what (?:can|do) you do\b/i)) out.intent = 'help';
+    else if (has(/\b(?:errors?|logs?(?!\s*-?in\b)|issues?|problems?|complaints?|bugs?)\b|\bapp\b.*\b(?:working|running|ok|okay|healthy|down|status)\b|\b(?:app|system)\s+health\b/i)) out.intent = 'health';
     else if (has(/\bclose\b/i)) out.intent = 'close';
     else if (has(/\b(cost|usage|tokens?|spend)\b/i)) out.intent = 'cost';
     else if (has(/\bapprove\b/i)) out.intent = 'approve';
@@ -276,12 +286,12 @@ const schemaFor = (role) => (role === 'admin' ? adminSchema : {
 
 const ownHelp = (role) => ` query = asking for particular details of their own current or past ${OWN[role].many}, or a list, count or total of them. "query" is used only for that intent; otherwise use empty lists, mention null and order "none". fields = the details asked for, empty if none in particular. filters = the conditions stated; value is "" for missing and present; status is Current (not delivered yet), Past (delivered or closed), Requested, In-Progress, Delivered or Closed; dates are YYYY-MM-DD. If they ask about one ${OWN[role].one} without saying which, filter on status Current. mention = an ID or the name of a person or place. order = most for the latest, least for the oldest. Fields: ${Object.entries(OWN[role].fields).map(([k, v]) => `${k} (${v})`).join(', ')}.`;
 const ROLE_HELP = {
-  donor: 'request = giving details of surplus food to rescue (including answers that fill in missing details); status = asking about their requests; yes/no = answering whether this is a new batch.' + ownHelp('donor'),
-  driver: `ack = accepting the assigned job; pickup = food collected, or giving or correcting the amounts collected, or answering a food check question; compare = asking what the donor estimated, or whether the collected food matches it; yes / no = answering whether what the agent just showed or asked is right; deliver = the food has been handed over, never when it is only planned, partly done or has not happened; status = asking about the current job in general.
+  donor: 'request = giving details of surplus food to rescue (including answers that fill in missing details); status = asking about their requests; yes/no = answering whether this is a new batch; problem = reporting something wrong with the app, the driver or a pickup, or asking to report a problem.' + ownHelp('donor'),
+  driver: `ack = accepting the assigned job; pickup = food collected, or giving or correcting the amounts collected, or answering a food check question; compare = asking what the donor estimated, or whether the collected food matches it; yes / no = answering whether what the agent just showed or asked is right; deliver = the food has been handed over, never when it is only planned, partly done or has not happened; status = asking about the current job in general; problem = reporting something wrong with the app, the vehicle, a person or a place, or asking to report a problem (food that looks or smells wrong is a food check answer instead).
 For pickup, items = the amounts the driver says were collected. The donor's estimate may be given as already known. Use its food names when the driver means the same food. If the driver says a food is as estimated, copy its estimated quantity and unit; if they say the rest, or everything, is as estimated, do that for each food not yet counted, or for all of them; if they say a food was missing or not given, use quantity 0 and its estimated unit. If they give an amount without saying which food, use the name "${UNNAMED}". Never copy the estimate for a food the driver did not speak about.
 For deliver, items = the amounts they say were delivered, or empty.
 "check" = the food check: type (cooked or packaged), time_cooked (their words for when it was cooked or how long ago, "unsure" if they don't know, empty if not stated), held (kept hot or chilled; No = neither), covered (container covered), normal (looks and smells normal). Use "${UNSAID}" for everything the message does not clearly answer. If the agent asked one of these, a short reply such as "yes", "no" or "hot" answers that one. If any part of the food looks or smells wrong, normal is No.` + ownHelp('driver'),
-  admin: `pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary; query = asking what the records say about donors, hunger spots, drivers and vehicles, opportunities or distances (use status only for the general progress of opportunities); add_donor / add_spot / add_vehicle = starting to add a new donor, hunger spot, or driver with their vehicle. Only while the agent is adding one: answer = giving any of its details, or a corrected detail; skip = they do not have the detail asked for; change = something is wrong but not what the new value is; yes = confirming the summary; cancel = stop adding it. "place" holds the details of the record being added, with the 6-digit pincode kept out of the address; for a driver use vehicle_number, driver (their name), phone, last_pincode and available (true or false, including when they answer yes or no to whether the driver is available); use null for anything not stated.
+  admin: `pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary; health = asking whether the app is working, or about errors, logs or problems people reported; query = asking what the records say about donors, hunger spots, drivers and vehicles, opportunities or distances (use status only for the general progress of opportunities); add_donor / add_spot / add_vehicle = starting to add a new donor, hunger spot, or driver with their vehicle. Only while the agent is adding one: answer = giving any of its details, or a corrected detail; skip = they do not have the detail asked for; change = something is wrong but not what the new value is; yes = confirming the summary; cancel = stop adding it. "place" holds the details of the record being added, with the 6-digit pincode kept out of the address; for a driver use vehicle_number, driver (their name), phone, last_pincode and available (true or false, including when they answer yes or no to whether the driver is available); use null for anything not stated.
 "query" is used only for the query intent; otherwise use table "none", empty lists, mention null and order "none". table = the records asked about. fields = the details asked for, empty if none in particular. filters = the conditions stated, each on a field of that table; value is "" for missing and present. mention = the name, ID or vehicle number of a particular record, or for distances the two places. order = most or least for the hunger spots with the most or fewest people, or the latest or oldest opportunity.
 ${Object.entries(TABLES).map(([k, t]) => `${k}: ${Object.keys(t.fields).join(', ')}`).join('\n')}
 Values: status of donors and hunger spots is Requested, In-Progress, Approved or Rejected, and "Pending" covers all that wait for approval; status of opportunities is Requested, In-Progress, Delivered or Closed, and "Open" covers all but Closed; availability is Free, On a job or Not available; added_by is Agent or Admin; password is Set or Not set; dates are YYYY-MM-DD. Use contains for an area in an address.`,
@@ -326,9 +336,10 @@ export function createReader({ config, client = null, clock = createClock(config
           const r = await readWithClaude(input);
           if (r.parsed) return r;
           log.warn(`Claude could not read a message (${r.why}); using text patterns instead.`);
-          return { usage: r.usage, parsed: readWithPatterns({ ...input, clock }) };
+          return { usage: r.usage, problem: `Claude could not read a message (${r.why}), so text patterns were used`, parsed: readWithPatterns({ ...input, clock }) };
         } catch (e) {
           log.warn(`Claude request failed (${e.status || e.name}); using text patterns instead.`);
+          return { usage: null, problem: `Claude request failed (${e.status || e.name}), so text patterns were used`, parsed: readWithPatterns({ ...input, clock }) };
         }
       }
       return { usage: null, parsed: readWithPatterns({ ...input, clock }) };

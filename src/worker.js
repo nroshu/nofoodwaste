@@ -46,7 +46,7 @@ export class FoodRescue extends DurableObject {
 
   /** Runs every minute: late food, silent drivers, incomplete requests and the weekly summary. */
   async alarm() {
-    try { this.agent?.tick(); } catch (e) { console.error(e); } finally { await this.ctx.storage.setAlarm(Date.now() + 60000); }
+    try { this.agent?.safeTick(); } finally { await this.ctx.storage.setAlarm(Date.now() + 60000); }
   }
 }
 

@@ -119,10 +119,27 @@ function chatPhotos(fail) {
   return { tray, input, button, take: () => { const p = list; list = []; draw(); return p; }, back: (p) => { list = p; draw(); } };
 }
 
+/** For donors and drivers: sends a problem to the NGO admin. */
+function reportProblem(state, act) {
+  const list = (state.opportunities || state.jobs || []).map((o) => [o.id, `${o.id} (${o.status})`]);
+  const d = dialog('Report a problem', h('p', {}, 'This goes to the NGO admin. The answer appears in your chat.'),
+    form([select('What it is about', 'opportunity_id', [['', 'The app, or something else'], ...list]), h('label', {}, 'What went wrong?', h('textarea', { name: 'text', required: true, minLength: 5, maxLength: 1000, rows: 4 }))], 'Send to the NGO admin', async (f) => { await act('report', f); d.close(); }));
+}
+
 /** Signs in, then keeps the page up to date. */
 export function start({ role, title, photos = false, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
   const app = document.getElementById('app');
   let state = null, shell = null, timer = null;
+
+  // Errors in the page itself go to the NGO admin's log. Only while signed in, and at most 5 per page load.
+  let sent = 0;
+  const pageError = (e, at) => {
+    if (!state || sent >= 5 || !e || e.status) return; // an error with a status came from the server, which logs its own
+    sent++;
+    api(role, 'page-error', { message: String(e.message || e), detail: String(e.stack || at || '') }).catch(() => {});
+  };
+  addEventListener('error', (e) => pageError(e.error || e.message, `${e.filename}:${e.lineno}`));
+  addEventListener('unhandledrejection', (e) => pageError(e.reason));
 
   function signIn(message) {
     clearInterval(timer); shell = null; state = null;
@@ -148,7 +165,7 @@ export function start({ role, title, photos = false, userLabel, userProps = {}, 
     const main = h('div', { class: 'main' });
     const name = h('span', { class: 'who' });
     const alert = h('p', { class: 'error', role: 'alert', hidden: true });
-    app.replaceChildren(h('header', { class: 'top' }, h('h1', {}, title), name, h('button', { onclick: async () => { await api(role, 'logout', {}); signIn(); } }, 'Sign out')),
+    app.replaceChildren(h('header', { class: 'top' }, h('h1', {}, title), name, role !== 'admin' && h('button', { onclick: () => reportProblem(state, act) }, 'Report a problem'), h('button', { onclick: async () => { await api(role, 'logout', {}); signIn(); } }, 'Sign out')),
       h('div', { class: 'layout' }, h('div', { class: 'main' }, alert, main), h('aside', { class: 'chat' }, h('div', { class: 'head' }, h('h2', {}, 'Food rescue agent'), role === 'admin' && h('label', {}, 'About', about)), log, pics?.tray, send)));
     shell = { log, main, name, about, alert, last: '', lastMsg: -1 };
   }
@@ -171,7 +188,7 @@ export function start({ role, title, photos = false, userLabel, userProps = {}, 
     if (lastId !== shell.lastMsg) {
       shell.lastMsg = lastId;
       shell.log.replaceChildren(...(messages.length ? messages.map((m) => h('div', { class: `msg ${m.sender}` }, m.text && h('p', { class: 'pre' }, m.text), photoRow(m.photos),
-        m.actions.length ? h('div', { class: 'row' }, m.actions.map((a) => h('button', { class: 'small', onclick: () => onAction(a, state, { act, tryAct, redraw }) }, a.label))) : null, h('time', {}, fmt(m.at)))) : [h('p', { class: 'soft' }, 'Messages about your food rescues appear here.')]));
+        m.actions.length ? h('div', { class: 'row' }, m.actions.map((a) => h('button', { class: 'small', onclick: () => (a.type === 'report' ? reportProblem(state, act) : onAction(a, state, { act, tryAct, redraw })) }, a.label))) : null, h('time', {}, fmt(m.at)))) : [h('p', { class: 'soft' }, 'Messages about your food rescues appear here.')]));
       shell.log.scrollTop = shell.log.scrollHeight;
     }
   }

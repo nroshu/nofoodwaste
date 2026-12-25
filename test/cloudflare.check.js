@@ -38,6 +38,20 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       for (const p of ['/_headers', '/src/agent.js', '/seed/sample.json', '/.env', '/wrangler.jsonc']) assert.equal((await fetch(base + p)).status, 404, p);
     }),
 
+    t.test('logs: a reported problem reaches the admin, and background checks run', async () => {
+      const reg = await person('donor')('register', { name: 'Logs Test Hotel', address: '9 Test Street', pincode: '500001', phone: '98000 00009', password: 'test-pass-1' });
+      await admin('donor-status', { id: reg.id, status: 'Approved' });
+      const d = person('donor');
+      assert.equal((await d('login', { user: reg.id, password: 'test-pass-1' })).code, 200);
+      const { ref } = await d('report', { text: 'The page is slow today' });
+      assert.ok((await admin('logs', {})).issues.some((i) => i.ref === ref && i.status === 'Open'));
+      await d('page-error', { message: 'test page error', detail: 'at test' });
+      assert.ok((await admin('logs', {})).logs.some((l) => l.message === 'test page error' && l.level === 'Error'));
+      assert.equal((await d('logs', {})).code, 404);
+      assert.equal((await person('admin')('logs', {})).code, 401);
+      assert.equal((await admin('logs', {})).health.checks[0].ok, true);
+    }),
+
     t.test('whole flow, with photos, Claude token counts and private data kept apart', async () => {
       const d = await donor('DN3');
       const other = await donor('DN5');

@@ -42,6 +42,16 @@ Everything is in `data/food-rescue.db`, including photos. Passwords are stored o
 
 The starting records come from `seed/sample.json`, where the contacts, phone numbers, drivers and vehicles are made up. To use your own, put them in `seed/private.json` in the same shape. Git ignores that file, `.env` and `data/`.
 
+## Logs, for the NGO admin only
+
+The admin's **Logs** tab shows whether the app is healthy, problems that donors and drivers report, and errors, warnings and notices.
+
+- Donors and drivers report a problem with the button at the top of their page, or in the chat ("the app is not working", "my vehicle broke down"). The admin's answer goes back to their chat.
+- An error shows the person a reference such as E12, which the admin can find in the list. The same error within a day is counted, not repeated.
+- Photos, passwords, keys, email addresses and phone numbers are removed from error text before it is stored. A sign-in problem names an account only if it exists. Problem reports are kept as written.
+- For each kind, the newest 300 entries of the last 30 days are kept.
+- If the whole app is down, this page is too. Then use `npx wrangler tail`, or the logs in the Cloudflare dashboard.
+
 ## Rules used
 
 The rules come from `my-agent-brief.pdf`. Rules D and E, and the data fields, come from `Food Rescue Agent Revised Brief (v2 draft).pdf`, because the first brief points to them without including them. The limits are in `config.json`.

@@ -1,4 +1,4 @@
-import { h, start, form, field, select, dialog, requestForm, tag, facts, fmt, usd, itemText, photoRow, safeLink } from './common.js';
+import { h, api, start, form, field, select, dialog, requestForm, tag, facts, fmt, usd, itemText, photoRow, safeLink } from './common.js';
 
 let tab = 'approvals';
 const waiting = (x) => ['Requested', 'Pending', 'In-Progress'].includes(x.status);
@@ -40,7 +40,44 @@ function review(o, { act }) {
       form([field('Reason for deleting', 'reason', { required: true })], `Delete ${o.id} permanently`, async (f) => { await act('delete', { id: o.id, ...f }); d.close(); }, { cls: 'danger' }))));
 }
 
+// ---------- logs ----------
+let logs = null, level = '', logBox = null;
+const LEVELS = [['', 'Errors, warnings and notices'], ['Error', 'Errors: something in the app failed'], ['Warning', 'Warnings: sign-in problems, or Claude not answering'], ['Notice', 'Notices: something the app did not allow']];
+const resolve = (i, act) => { const d = dialog(`Resolve ${i.ref}`, facts([['From', i.who], ['About', i.opportunity_id], ['Problem', h('span', { class: 'pre' }, i.text)]]),
+  form([h('label', {}, 'Your answer, which they will see in their chat', h('textarea', { name: 'note', required: true, maxLength: 500, rows: 3 }))], 'Send and mark resolved', async (f) => { await act('issue-resolve', { id: i.id, note: f.note }); d.close(); })); };
+const logDetail = (l) => dialog(`${l.level} ${l.ref}`, facts([['What happened', l.message], ['Who', l.who], ['Doing', l.action], ['Where', l.source], ['Times', String(l.n)], ['First', fmt(l.first_at)], ['Last', fmt(l.last_at)]]), l.detail && h('div', {}, h('h3', {}, 'Technical details'), h('pre', { class: 'trace' }, l.detail)));
+function saveLogs() {
+  const cell = (v) => `"${String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`; // a leading = could run as a formula in a spreadsheet
+  const time = (t) => (t ? new Date(t).toISOString() : '');
+  const rows = [['Reference', 'Kind', 'Last time', 'Times', 'Who', 'Doing', 'What happened', 'Details'], ...logs.issues.map((i) => [i.ref, `Problem, ${i.status}`, time(i.created_at), 1, i.who, i.opportunity_id, i.text, i.note]), ...logs.logs.map((l) => [l.ref, l.level, time(l.last_at), l.n, l.who, l.action, l.message, l.detail])];
+  const url = URL.createObjectURL(new Blob(['\ufeff', rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
+  h('a', { href: url, download: 'food-rescue-logs.csv' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+function drawLogs(t) {
+  const shown = logs.logs.filter((l) => !level || l.level === level);
+  logBox.replaceChildren(
+    h('section', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'App health'), h('span', { class: `tag ${logs.health.ok ? 'Approved' : 'Waiting'}` }, logs.health.ok ? 'Working normally' : 'Needs a look'), h('button', { class: 'small', onclick: () => loadLogs(t) }, 'Refresh')),
+      facts(logs.health.checks.map((c) => [c.name, h('span', { class: c.ok ? '' : 'error' }, c.at ? `${c.text} ${fmt(c.at)}` : c.text)])), h('p', { class: 'soft' }, `Checked ${fmt(logs.now)}`)),
+    h('h2', {}, 'Problems reported by donors and drivers'),
+    logs.issues.length ? table(['ID', 'When', 'From', 'About', 'Problem', 'Status', ''], logs.issues.map((i) => tr(i.ref, fmt(i.created_at), i.who, i.opportunity_id || 'The app, or something else', h('div', {}, h('span', { class: 'pre' }, i.text), i.note && h('p', { class: 'soft' }, `Your answer: ${i.note}`)), h('span', { class: `tag ${i.status === 'Open' ? 'Waiting' : 'Approved'}` }, i.status), i.status === 'Open' && small('Resolve', () => resolve(i, t.act))))) : h('section', { class: 'card' }, h('p', {}, 'Nobody has reported a problem.')),
+    h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Errors and warnings'), logs.logs.some((l) => l.level === 'Error' && !l.checked) && small('Mark errors as seen', () => t.tryAct('logs-checked', {})), small('Download logs', saveLogs)),
+    h('select', { 'aria-label': 'Show', onchange: (e) => { level = e.target.value; drawLogs(t); } }, LEVELS.map(([v, x]) => h('option', { value: v, selected: v === level }, x))),
+    shown.length ? table(['ID', 'Kind', 'Last time', '#Times', 'Who', 'What happened', ''], shown.map((l) => tr(l.ref, h('span', { class: `tag ${{ Error: 'Stopped', Warning: 'Waiting' }[l.level] || ''}` }, l.level === 'Error' && !l.checked ? 'New error' : l.level), fmt(l.last_at), { num: l.n }, l.who, l.message, small('Details', () => logDetail(l))))) : h('section', { class: 'card' }, h('p', {}, 'Nothing recorded.')),
+    h('details', {}, h('summary', {}, 'Recent activity: who did what'), table(['When', 'Who', 'What', 'Details'], logs.activity.map((a) => tr(fmt(a.created_at), a.who, a.action, a.detail)))));
+}
+async function loadLogs(t) {
+  const box = logBox;
+  try { const next = await api('admin', 'logs', {}); if (box !== logBox) return; logs = next; drawLogs(t); } catch (e) { if (box === logBox) box.replaceChildren(h('p', { class: 'error' }, e.message)); }
+}
+
 const views = {
+  logs(s, t) {
+    logBox = h('div', { class: 'main' }, h('p', { class: 'soft' }, 'Loading the logs.'));
+    if (logs) drawLogs(t);
+    loadLogs(t);
+    return [logBox];
+  },
   approvals(s, t) {
     const open = s.approvals.filter((a) => a.status === 'open');
     const donors = s.donors.filter((x) => ['Requested', 'Pending'].includes(x.status));
@@ -84,17 +121,18 @@ const views = {
   },
   account: (s, t) => [h('section', { class: 'card' }, h('h3', {}, 'Change password'), form([h('div', { class: 'fields' }, field('Current password', 'current', { type: 'password', required: true, autocomplete: 'current-password' }), field('New password, at least 10 characters', 'password', { type: 'password', required: true, minLength: 10, autocomplete: 'new-password' }))], 'Change password', (f) => t.act('password', f)))],
 };
-const TABS = [['approvals', 'Approvals'], ['opportunities', 'Opportunities'], ['donors', 'Donors'], ['spots', 'Hunger spots'], ['vehicles', 'Vehicles and drivers'], ['distances', 'Distances'], ['costs', 'Costs'], ['account', 'Account']];
+const TABS = [['approvals', 'Approvals'], ['opportunities', 'Opportunities'], ['donors', 'Donors'], ['spots', 'Hunger spots'], ['vehicles', 'Vehicles and drivers'], ['distances', 'Distances'], ['costs', 'Costs'], ['logs', 'Logs'], ['account', 'Account']];
 
 start({
   role: 'admin', title: 'NGO admin', userLabel: 'Username', who: () => 'Signed in as admin',
   view(main, s, t) {
     const count = s.approvals.filter((a) => a.status === 'open').length + s.donors.filter((x) => ['Requested', 'Pending'].includes(x.status)).length + s.spots.filter(waiting).length;
+    const alerts = s.alerts.open_problems + s.alerts.new_errors;
     const x = s.totals;
     const stat = (label, big, sub) => h('div', {}, h('span', { class: 'soft' }, label), h('strong', {}, big), h('span', { class: 'soft' }, sub));
     main.replaceChildren(...(s.default_password ? [h('p', { class: 'note' }, 'You are using the starting password. Change it on the Account tab before anyone else can reach this page.')] : []),
       h('div', { class: 'stats' }, stat('Food rescued', `${x.confirmed_kg} kg`, `${x.estimated_kg} kg estimated`), stat('People fed', String(x.confirmed_people), `${x.estimated_people} estimated`), stat('Closed without proof', String(x.without_proof), 'Not in the confirmed totals'), stat('Escalated to you', String(x.escalated), 'All time')),
-      h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([id, label]) => h('button', { role: 'tab', 'aria-selected': String(id === tab), onclick: () => { tab = id; t.redraw(); } }, id === 'approvals' && count ? `${label} (${count})` : label))),
+      h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([id, label]) => h('button', { role: 'tab', 'aria-selected': String(id === tab), onclick: () => { tab = id; t.redraw(); } }, id === 'approvals' && count ? `${label} (${count})` : id === 'logs' && alerts ? `${label} (${alerts})` : label))),
       ...views[tab](s, t));
   },
   onAction(a, s, t) {

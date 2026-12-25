@@ -25,4 +25,4 @@ nodeServer(createApp({ agent })).listen(port, '127.0.0.1', () => {
   for (const [name, path] of [['Donor', 'donor'], ['NGO admin', 'admin'], ['Driver', 'driver']]) console.log(`  ${name.padEnd(10)} http://localhost:${port}/${path}`);
   console.log(reader.mode === 'claude' ? `Messages are read by Claude (${config.model}).` : 'Messages are read with text patterns. Costs are estimates. See README.md to connect Claude.');
 });
-setInterval(() => { try { agent.tick(); } catch (e) { console.error(e); } }, 30000).unref();
+setInterval(() => agent.safeTick(), 30000).unref();
