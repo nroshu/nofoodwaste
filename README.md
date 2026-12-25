@@ -52,6 +52,14 @@ The admin's **Logs** tab shows whether the app is healthy, problems that donors 
 - For each kind, the newest 300 entries of the last 30 days are kept.
 - If the whole app is down, this page is too. Then use `npx wrangler tail`, or the logs in the Cloudflare dashboard.
 
+## Voice to text
+
+The **Speak** button in the chat turns spoken English into text in the message box. Nothing is sent until the person chooses Send.
+
+- The browser does this, so it is free and needs no key. The browser may send the sound to its own speech service (Google for Chrome, Apple for Safari). This app never receives the sound.
+- It needs a microphone, permission to use it, and usually an internet connection. In a browser without it, such as Firefox, the button is not shown. The microphone on a phone keyboard works there.
+- "Twenty five kg" becomes "25 kg" and "D N four" becomes "DN4", so that the agent can read them.
+
 ## Rules used
 
 The rules come from `my-agent-brief.pdf`. Rules D and E, and the data fields, come from `Food Rescue Agent Revised Brief (v2 draft).pdf`, because the first brief points to them without including them. The limits are in `config.json`.

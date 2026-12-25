@@ -30,7 +30,7 @@ const opp = async (id) => (await admin('state')).opportunities.find((o) => o.id 
 test('Cloudflare version', { concurrency: true }, async (t) => {
   await Promise.all([
     t.test('pages load with their security headers', async () => {
-      for (const p of ['/', '/donor', '/admin', '/driver', '/common.js', '/style.css']) {
+      for (const p of ['/', '/donor', '/admin', '/driver', '/common.js', '/speech.js', '/style.css']) {
         const r = await fetch(base + p);
         assert.equal(r.status, 200, p);
         assert.match(r.headers.get('content-security-policy') || '', /default-src 'none'/, p);

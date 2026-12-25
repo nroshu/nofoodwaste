@@ -12,6 +12,7 @@ import { mergeCount } from '../src/count.js';
 import { readCheck } from '../src/check.js';
 import { createAgent } from '../src/agent.js';
 import { createApp } from '../src/app.js';
+import { spokenText } from '../public/speech.js';
 import { band, matchSpot, mismatchPercent } from '../src/rules.js';
 
 const config = JSON.parse(readFileSync(new URL('../config.json', import.meta.url)));
@@ -587,6 +588,18 @@ test('a problem is told apart from food, food checks and records', () => {
   for (const t of ['no issues, all good', 'there is a problem, it smells bad', 'delivered', 'delivered, photo failed to send', 'collected 20 kg rice']) assert.notEqual(read('driver', t), 'problem', t);
   for (const t of ['any errors?', 'is the app working', 'show logs', 'any problems reported']) assert.equal(read('admin', t), 'health', t);
   for (const t of ['how do I log in', 'close OPP0001', 'phone of DN4']) assert.notEqual(read('admin', t), 'health', t);
+});
+
+test('voice to text: spoken amounts, times and record numbers can be read', () => {
+  for (const [said, want] of [
+    ['twenty five kg biryani and ten kilos dal ready by two pm safe until six thirty p.m.', '25 kg biryani and 10 kilos dal ready by 2 pm safe until 6:30 pm'],
+    ['One hundred and twenty plates of idli', '120 plates of idli'], ['two hundred packets', '200 packets'], ['two and a half kg rice', '2.5 kg rice'], ['3 and a half kg rice', '3.5 kg rice'],
+    ['half a kg paneer', '0.5 kg paneer'], ['cooked one hour ago', 'cooked 1 hour ago'], ['eleven forty five am', '11:45 am'], ['status of opportunity one', 'status of OPP1'], ['phone of D N 4', 'phone of DN4'], ['approve h s p twelve', 'approve HSP12'],
+    ['one more request', 'one more request'], ['no one came', 'no one came'], ['25 kg rice, safe until 9:00 p.m.', '25 kg rice, safe until 9:00 pm'], ['I am here', 'I am here'], ['  yes  ', 'yes'], ['', ''],
+  ]) assert.equal(spokenText(said), want);
+  const r = readWithPatterns({ role: 'donor', text: spokenText('twenty five kg biryani and ten kilos dal ready by two pm safe until six pm'), now: NOON, clock: zone });
+  assert.deepEqual([r.intent, r.items.map((i) => [i.quantity, i.unit])], ['request', [[25, 'KG'], [10, 'KG']]]);
+  assert.ok(r.ready_by && r.safe_until);
 });
 
 test('each person sees only what they should', async () => {

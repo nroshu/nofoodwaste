@@ -1,4 +1,6 @@
 // Shared by the three pages. Everything typed by people is added as text, never as HTML.
+import { voiceInput } from './speech.js';
+
 export function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -129,7 +131,7 @@ function reportProblem(state, act) {
 /** Signs in, then keeps the page up to date. */
 export function start({ role, title, photos = false, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
   const app = document.getElementById('app');
-  let state = null, shell = null, timer = null;
+  let state = null, shell = null, timer = null, voice = null;
 
   // Errors in the page itself go to the NGO admin's log. Only while signed in, and at most 5 per page load.
   let sent = 0;
@@ -142,7 +144,7 @@ export function start({ role, title, photos = false, userLabel, userProps = {}, 
   addEventListener('unhandledrejection', (e) => pageError(e.reason));
 
   function signIn(message) {
-    clearInterval(timer); shell = null; state = null;
+    clearInterval(timer); voice?.cancel(); voice = shell = state = null;
     document.querySelectorAll('dialog').forEach((d) => d.close());
     app.replaceChildren(h('main', { class: 'gate' }, h('h1', {}, title), message && h('p', { class: 'ok' }, message),
       h('section', { class: 'card' }, h('h2', {}, 'Sign in'), form([field(userLabel, 'user', { required: true, autocomplete: 'username', ...userProps }), field('Password', 'password', { type: 'password', required: true, autocomplete: 'current-password' })], 'Sign in', async (f) => { await api(role, 'login', f); await open(); })),
@@ -154,19 +156,21 @@ export function start({ role, title, photos = false, userLabel, userProps = {}, 
     const about = h('select', { 'aria-label': 'Which opportunity this is about' });
     const pics = photos ? chatPhotos((x) => fail(x)) : null;
     const text = h('textarea', { required: !photos, maxLength: 2000, placeholder: 'Write a message', 'aria-label': 'Message', onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send.requestSubmit(); } } });
-    const btn = h('button', { class: 'primary' }, 'Send');
+    voice = voiceInput({ h, box: text });
+    const btn = h('button', { class: 'primary send' }, 'Send');
     const send = h('form', { onsubmit: async (e) => {
       e.preventDefault(); if (btn.disabled) return;
       const t = text.value, p = pics?.take() || [];
       if (!t.trim() && !p.length) return;
+      voice?.cancel();
       btn.disabled = true; text.value = ''; alert.hidden = true;
       try { await api(role, 'chat', { text: t, about: about.value || undefined, photos: p.length ? p : undefined }); await refresh(); } catch (x) { text.value = t; pics?.back(p); fail(x); } finally { btn.disabled = false; text.focus(); }
-    } }, pics && [pics.input, pics.button], text, btn);
+    } }, text, pics && [pics.input, pics.button], voice?.button, btn);
     const main = h('div', { class: 'main' });
     const name = h('span', { class: 'who' });
     const alert = h('p', { class: 'error', role: 'alert', hidden: true });
     app.replaceChildren(h('header', { class: 'top' }, h('h1', {}, title), name, role !== 'admin' && h('button', { onclick: () => reportProblem(state, act) }, 'Report a problem'), h('button', { onclick: async () => { await api(role, 'logout', {}); signIn(); } }, 'Sign out')),
-      h('div', { class: 'layout' }, h('div', { class: 'main' }, alert, main), h('aside', { class: 'chat' }, h('div', { class: 'head' }, h('h2', {}, 'Food rescue agent'), role === 'admin' && h('label', {}, 'About', about)), log, pics?.tray, send)));
+      h('div', { class: 'layout' }, h('div', { class: 'main' }, alert, main), h('aside', { class: 'chat' }, h('div', { class: 'head' }, h('h2', {}, 'Food rescue agent'), role === 'admin' && h('label', {}, 'About', about)), log, pics?.tray, voice?.hint, send)));
     shell = { log, main, name, about, alert, last: '', lastMsg: -1 };
   }
   function fail(x) { if (x.status === 401) return signIn('You have been signed out. Please sign in again.'); if (shell) { shell.alert.textContent = x.message; shell.alert.hidden = false; } }
