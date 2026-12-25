@@ -7,9 +7,12 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
-    "test": "node --test test/app.test.js test/assignment.test.js",
+    "test": "node --test test/app.test.js test/assignment.test.js test/judges-guide.test.js",
     "test:assignment": "node --test test/assignment.test.js",
+    "test:guide": "node --test test/judges-guide.test.js",
     "test:cloudflare": "node test/run-cloudflare.js",
+    "test:live": "node --test test/live.check.js",
+    "check:secrets": "node test/secrets.check.js",
     "deploy": "wrangler deploy"
   },
   "dependencies": {

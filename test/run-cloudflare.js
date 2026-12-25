@@ -1,4 +1,5 @@
 // Runs the Cloudflare version in Cloudflare's local runtime, with a throwaway database, and checks it.
+// A second copy has no ADMIN_PASSWORD, to check that the app stays closed until one is set.
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,13 +9,19 @@ import { fakeClaude } from './fake-claude.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), 'nofoodwaste-'));
-const port = 8798;
+const port = 8798, closedPort = 8799;
 const base = `http://127.0.0.1:${port}`;
 const claude = await fakeClaude();
 writeFileSync(join(tmp, 'test.env'), `ADMIN_PASSWORD=test-admin-1\nANTHROPIC_API_KEY=not-a-real-key\nANTHROPIC_BASE_URL=${claude.url}\n`);
-const dev = spawn(process.execPath, [join(root, 'node_modules/wrangler/bin/wrangler.js'), 'dev', '--port', String(port), '--ip', '127.0.0.1', '--inspector-port', '0', '--persist-to', join(tmp, 'state'), '--env-file', join(tmp, 'test.env'), '--show-interactive-dev-session=false'],
-  { cwd: root, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } });
-let log = ''; dev.stdout.on('data', (d) => { log += d; }); dev.stderr.on('data', (d) => { log += d; });
+writeFileSync(join(tmp, 'closed.env'), 'UNUSED=1\n');
+let log = '';
+const start = (onPort, name) => {
+  const p = spawn(process.execPath, [join(root, 'node_modules/wrangler/bin/wrangler.js'), 'dev', '--port', String(onPort), '--ip', '127.0.0.1', '--inspector-port', '0', '--persist-to', join(tmp, name), '--env-file', join(tmp, `${name}.env`), '--show-interactive-dev-session=false'],
+    { cwd: root, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } });
+  p.stdout.on('data', (d) => { log += d; }); p.stderr.on('data', (d) => { log += d; });
+  return p;
+};
+const dev = start(port, 'test'), closed = start(closedPort, 'closed');
 
 let code = 1;
 try {
@@ -30,9 +37,14 @@ try {
   const ok = sent && sent.url.startsWith('/v1/messages') && /server-side-fallback/.test(sent.beta) && sent.body.output_config.format.type === 'json_schema';
   console.log(ok ? `ok - ${claude.seen.length} messages went through the real Anthropic SDK` : 'not ok - the Claude request was not as expected');
   if (!ok) code = 1;
+  let r;
+  for (let i = 0; i < 60 && !r; i++) r = await fetch(`http://127.0.0.1:${closedPort}/api/admin/state`, { signal: AbortSignal.timeout(3000) }).catch(() => new Promise((x) => setTimeout(x, 500)));
+  const shut = r?.status === 503 && /ADMIN_PASSWORD/.test((await r.json()).error);
+  console.log(shut ? 'ok - without ADMIN_PASSWORD the app stays closed' : `not ok - without ADMIN_PASSWORD the app answered ${r?.status}`);
+  if (!shut) code = 1;
   if (code) console.log(log);
 } catch (e) { console.log(e.message); } finally {
-  if (dev.exitCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(dev.pid), '/t', '/f'], { stdio: 'ignore' }); else dev.kill(); }
+  for (const p of [dev, closed]) if (p.exitCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(p.pid), '/t', '/f'], { stdio: 'ignore' }); else p.kill(); }
   claude.close();
   await new Promise((r) => setTimeout(r, 1000));
   try { rmSync(tmp, { recursive: true, force: true }); } catch { /* the system clears its temp folder */ }
