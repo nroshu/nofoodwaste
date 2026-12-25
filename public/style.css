@@ -75,6 +75,9 @@ dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere; }
 .msg.user { background: var(--brand); color: #fff; align-self: flex-end; }
 .msg time { font-size: .78rem; opacity: .75; }
 .chat form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+.tray { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px 0; }
+.tray > div { display: grid; gap: 4px; }
+.tray img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
 .chat textarea { resize: none; height: 44px; }
 
 dialog { border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: min(760px, calc(100vw - 24px)); max-height: 90vh; overflow: auto; color: var(--ink); }

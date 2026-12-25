@@ -9,6 +9,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { fakeClaude } from './fake-claude.js';
 import { createReader, readWithPatterns } from '../src/reader.js';
 import { mergeCount } from '../src/count.js';
+import { readCheck } from '../src/check.js';
 import { createAgent } from '../src/agent.js';
 import { createApp } from '../src/app.js';
 import { band, matchSpot, mismatchPercent } from '../src/rules.js';
@@ -255,9 +256,9 @@ test('driver counts the collected food by chat and compares it with the estimate
   await has('no', /What is the right amount/);
   await has('dal same', /Dal: 10 kg collected, as estimated/, /Is this right\?/);
   assert.equal((await count()).confirmed, false);
-  const done = await has('yes', /^Quantities confirmed for OPP0001: 27 kg Jeera rice, 10 kg Dal\./, /food check and add a photo/);
+  const done = await has('yes', /^Quantities confirmed for OPP0001: 27 kg Jeera rice, 10 kg Dal\./, /Is the food cooked or packaged\?/);
   assert.deepEqual(done.actions.map((a) => [a.type, a.items.length]), [['pickup', 2]]);
-  assert.deepEqual(await count(), { items: [{ food_item: 'Jeera rice', quantity: 27, unit: 'KG' }, { food_item: 'Dal', quantity: 10, unit: 'KG' }], confirmed: true });
+  assert.deepEqual(await count(), { details: {}, items: [{ food_item: 'Jeera rice', quantity: 27, unit: 'KG' }, { food_item: 'Dal', quantity: 10, unit: 'KG' }], confirmed: true });
   await has('add 5 kg curd', /curd: 5 kg collected, not in the estimate/);
   await has('same as estimated', /curd/);
   await has('0 kg curd', /^Quantities confirmed/);
@@ -281,9 +282,101 @@ test('driver counts the collected food by chat and compares it with the estimate
   w.close();
 });
 
+test('driver sends photos and completes the pickup and delivery by chat', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(30));
+  const o = await w.opp('OPP0001');
+  const v = await w.driverOf(o);
+  const other = await w.driverOf((await w.admin('state')).vehicles.find((x) => x.vehicle_number !== o.vehicle_number));
+  const say = async (text, n = 0) => { const r = await v('chat', { text, ...(n && { photos: Array(n).fill(PHOTO) }) }); assert.equal(r.code, 200, text); return r.text; };
+  const status = async () => (await w.opp('OPP0001')).status;
+
+  assert.match(await say('', 1), /Photo added\. I have 1 photo[^]*How much did you collect/);
+  const sent = (await v('state')).messages.at(-2);
+  assert.deepEqual([sent.sender, sent.text, sent.photos.length], ['user', '', 1]);
+  const photo = sent.photos[0];
+  assert.deepEqual([await v.photo(photo), await w.admin.photo(photo), await d.photo(photo), await other.photo(photo)], [200, 200, 404, 404], 'only this driver and the admin can open a photo that is not confirmed');
+  assert.deepEqual([(await w.opp('OPP0001')).photos, (await d('state')).opportunities[0].photos], [[], []], 'it is not proof yet');
+
+  assert.match(await say('28 kg'), /28 kg collected, 30 kg estimated[^]*Is this right/);
+  assert.match(await say('yes'), /Is the food cooked or packaged\?$/);
+  assert.match(await say('cooked, in 3 boxes'), /Noted: Cooked\.\nWhen was it cooked/);
+  assert.match(await say('2 hours ago'), /held hot or chilled\?/);
+  assert.match(await say('hot'), /container covered\?/);
+  assert.match(await say('yes'), /look and smell normal\?/);
+  assert.match(await say('yes'), /Please check OPP0001[^]*28 kg collected[^]*Cooked; cooked 2 hours ago; held hot or chilled: Hot; covered: Yes; looks and smells normal: Yes\nPhotos: 1\nReply yes/);
+  assert.equal(await status(), 'Requested', 'nothing moves before the driver confirms the summary');
+  assert.match(await say('not covered'), /covered: No[^]*NGO admin to decide/);
+  assert.match(await say('covered'), /covered: Yes/);
+  assert.match(await say('no'), /What should I correct/);
+  assert.match(await say('yes'), /^I've recorded the pickup of 28 kg Biryani, with 1 photo/);
+  let s = await w.opp('OPP0001');
+  assert.deepEqual([s.status, s.actual[0].quantity, s.photos.map((p) => p.stage), s.waiting], ['In-Progress', 28, ['pickup'], false]);
+  assert.equal(await d.photo(photo), 200);
+
+  for (const text of ['I will deliver at 5 pm', 'not delivered yet', 'on my way to deliver', "couldn't deliver", 'half delivered']) { await say(text); assert.equal(await status(), 'In-Progress', text); }
+  assert.match(await say('', 1), /Have you handed over the food/);
+  assert.match(await say('no'), /not marked as delivered/);
+  assert.match(await say('delivered 20 kg'), /You collected 28 kg Biryani, and you said 20 kg Biryani was delivered/);
+  assert.match(await say('', 1), /Reply yes if that is right/);
+  assert.equal(await status(), 'In-Progress');
+  assert.match(await say('yes'), /^I've recorded the delivery of 20 kg Biryani to .*, with 1 photo/);
+  s = await w.opp('OPP0001');
+  assert.deepEqual([s.status, s.photos.map((p) => p.stage), s.proof_missing], ['Delivered', ['pickup', 'pickup', 'delivery'], []]);
+  assert.match(s.notes, /20 kg Biryani was delivered; 28 kg Biryani was collected/);
+  assert.equal(w.db.prepare('SELECT count(*) n FROM counts').get().n, 0);
+  assert.equal((await v('chat', { text: '', photos: [PHOTO] })).code, 400, 'no job, nowhere to put a photo');
+  assert.equal((await v('chat', { text: '' })).code, 400);
+  w.close();
+});
+
+test('pickup and delivery by chat keep the safety rules', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(30));
+  const o = await w.opp('OPP0001');
+  const v = await w.driverOf(o);
+  const say = async (text, n = 0) => (await v('chat', { text, ...(n && { photos: Array(n).fill(PHOTO) }) })).text;
+  assert.equal((await v('chat', { text: 'x', photos: ['data:image/png;base64,AAAA'] })).code, 400, 'not a photo');
+  assert.equal((await v('chat', { text: 'x', photos: Array(5).fill(PHOTO) })).code, 400, 'too many');
+  assert.equal(w.db.prepare('SELECT count(*) n FROM photos').get().n, 0);
+  assert.match(await say('delivered', 1), /not picked up yet/);
+  assert.equal(w.db.prepare('SELECT count(*) n FROM photos').get().n, 0, 'a delivery photo is not used for the pickup');
+  assert.match(await say('same as estimated, cooked 1 hour ago, held hot, covered, looks normal but smells sour', 1), /looks and smells normal: No[^]*NGO admin to decide/);
+  assert.match(await say('yes'), /Please don't deliver it until the NGO admin decides/);
+  assert.match(await say('delivered', 1), /Please hold the food/);
+  assert.equal((await w.opp('OPP0001')).status, 'In-Progress');
+  const a = (await w.admin('state')).approvals.find((x) => x.status === 'open' && x.kind === 'safety');
+  assert.equal((await w.admin('decide', { id: a.id, option: 0 })).code, 200);
+  w.clock.t += 7 * H;
+  assert.match(await say('delivered'), /Please hold the food/, 'past its safe until time');
+  assert.ok((await w.admin('state')).approvals.some((x) => x.kind === 'late' && x.status === 'open'));
+
+  // Another vehicle takes over: what the first driver sent is not used.
+  await d('request', { ...food(30), items: [{ food_item: 'Dal', quantity: 30, unit: 'KG' }], ready_by: w.clock.t, safe_until: w.clock.t + 6 * H });
+  const p = await w.opp('OPP0002');
+  const v2 = await w.driverOf(p);
+  await v2('chat', { text: 'same as estimated', photos: [PHOTO] });
+  assert.equal(w.db.prepare("SELECT count(*) n FROM photos WHERE opportunity_id='OPP0002'").get().n, 1);
+  await w.admin('rematch', { id: 'OPP0002' });
+  assert.deepEqual(w.db.prepare("SELECT (SELECT count(*) FROM photos WHERE opportunity_id='OPP0002') p, (SELECT count(*) FROM counts WHERE opportunity_id='OPP0002') c").get().p, 0);
+  w.close();
+});
+
+test('reading the food check', () => {
+  for (const [text, want, asked] of [
+    ['cooked 1 hour ago, held hot, covered, looks and smells normal', { time_cooked: '1 hour ago', type: 'Cooked', held: 'Hot', covered: 'Yes', normal: 'Yes' }],
+    ['24 kg cooked rice', {}], ['packaged, chilled, sealed', { type: 'Packaged', held: 'Chilled', covered: 'Yes' }],
+    ['looks normal but smells sour', { normal: 'No' }], ['uncovered and not hot', { covered: 'No', held: 'No' }], ['not sure if it is covered', { covered: 'Unsure' }],
+    ['yes', {}], ['yes', { covered: 'Yes' }, 'covered'], ['no', { normal: 'No' }, 'normal'], ["don't know", { time_cooked: 'unsure' }, 'time_cooked'], ['neither', { held: 'No' }, 'held'],
+    ['yes', {}, 'held'], ['ok', {}, 'covered'], ['yes but the lid is broken', { covered: 'Yes' }, 'covered'], ['this morning', { time_cooked: 'this morning' }, 'time_cooked'], ['on my way', {}, 'time_cooked'], ['is it covered?', {}, 'covered'],
+  ]) assert.deepEqual(readCheck(text, asked), want, text);
+});
+
 test('reading what the driver collected', () => {
   const foods = [{ food_item: 'Jeera rice', quantity: 30, unit: 'KG' }, { food_item: 'Dal', quantity: 10, unit: 'KG' }];
-  const read = (text, asked = null, list = foods) => { const p = readWithPatterns({ role: 'driver', text, now: NOON, counting: { foods: list, asked } }); return [p.intent, ...p.items.map((i) => `${i.food_item} ${i.quantity} ${i.unit}`)].join(', '); };
+  const read = (text, asked = null, list = foods) => { const p = readWithPatterns({ role: 'driver', text, now: NOON, counting: { stage: 'pickup', foods: list, asked } }); return [p.intent, ...p.items.map((i) => `${i.food_item} ${i.quantity} ${i.unit}`)].join(', '); };
   for (const [text, want, asked] of [
     ['picked up 28 kg rice and 9.5 kg dal', 'pickup, Jeera rice 28 KG, Dal 9.5 KG'], ['jeera rice 28 kg dal 9 kg', 'pickup, Jeera rice 28 KG, Dal 9 KG'],
     ['rice 25 kg, rest same', 'pickup, Jeera rice 25 KG, Dal 10 KG'], ['20 kg instead of 30 kg jeera rice, dal is the same', 'pickup, Jeera rice 20 KG, Dal 10 KG'],
@@ -310,6 +403,12 @@ test('with Claude connected, donors and drivers still see only their own', async
   assert.match(await ask(v, 'where do I deliver?'), /Delivery address: /);
   assert.match(await ask(v, 'only 27 kg'), /27 kg collected, 30 kg estimated \(3 kg less, 10%\)\nIs this right\?/);
   assert.match(await ask(v, 'yes'), /^Quantities confirmed/);
+  assert.match(await ask(v, 'cooked 1 hour ago, held hot, covered, looks and smells normal'), /Now send a photo/);
+  const calls = fake.seen.length;
+  assert.equal((await v('chat', { text: '', photos: [PHOTO] })).code, 200);
+  assert.equal(fake.seen.length, calls, 'a photo alone costs nothing');
+  assert.ok(!JSON.stringify(fake.seen).includes(PHOTO.slice(-40)), 'photos are not sent to Claude');
+  assert.match(await ask(v, 'yes'), /I've recorded the pickup of 27 kg/);
   for (const who of [d3, v]) for (const q of ['OPP0002', 'show all requests', 'requests for Shilpakala Vedika']) assert.doesNotMatch(await ask(who, q), /Noodles|Shilpakala|OPP0002/);
   for (const { body } of fake.seen) assert.ok(JSON.stringify(body.output_config.format.schema).split('anyOf').length - 1 <= 16);
   w.close();

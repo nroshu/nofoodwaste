@@ -103,7 +103,7 @@ export function createApp({ agent, log = console }) {
 
     const me = agent.session(role, token);
     if (me === null) throw new UserError('Please sign in.', 401);
-    if (action === 'chat') return send(200, await agent.chat(role, me, b.text, { about: b.about }));
+    if (action === 'chat') return send(200, await agent.chat(role, me, b.text, { about: b.about, photos: b.photos }));
     if (!Object.hasOwn(routes[role], action)) throw new UserError('Not found.', 404);
     return send(200, routes[role][action](me, b));
   }

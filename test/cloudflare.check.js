@@ -56,8 +56,10 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       assert.equal((await v('login', { user: o.vehicle_number, password: 'test-pass-1' })).code, 200);
       await v('chat', { text: 'ok, on my way' });
       const big = `data:image/jpeg;base64,${Buffer.concat([Buffer.from('ffd8ff', 'hex'), Buffer.alloc(4.5e6, 7)]).toString('base64')}`;
-      assert.equal((await v('pickup', { id, items: o.estimated, checklist: GOOD, photos: [big] })).code, 200);
-      assert.equal((await v('deliver', { id, photos: [PHOTO] })).code, 200);
+      assert.match((await v('chat', { text: '', photos: [big] })).text, /Photo added/);
+      assert.equal((await v('pickup', { id, items: o.estimated, checklist: GOOD, photos: [] })).code, 200);
+      assert.match((await v('chat', { text: '', photos: [PHOTO] })).text, /Have you handed over/);
+      assert.equal((await v('deliver', { id, photos: [] })).code, 200);
       await admin('chat', { text: `status ${id}` });
       assert.equal((await admin('close', { id, people_fed: 25 })).code, 200);
       const s = await admin('state');

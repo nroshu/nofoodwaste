@@ -103,6 +103,11 @@ export function initDb(db, { records, adminPassword }) {
       db.prepare("UPDATE meta SET v=v+1 WHERE k='version'").run();
       db.prepare("INSERT INTO meta VALUES ('driver_names','1')").run();
     }
+    // The food check and delivery details a driver has given in chat so far, as JSON.
+    if (!db.prepare("SELECT 1 FROM meta WHERE k='count_details'").get()) {
+      db.exec("ALTER TABLE counts ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
+      db.prepare("INSERT INTO meta VALUES ('count_details','1')").run();
+    }
   });
 }
 

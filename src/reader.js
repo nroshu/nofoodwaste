@@ -3,6 +3,7 @@
 
 import { createClock } from './clock.js';
 import { readCount, asksToCompare, UNNAMED } from './count.js';
+import { readCheck, cleanCheck, CHECK } from './check.js';
 import { readQuestion, readOwnQuestion, OWN, ASKING, TABLES, FIELD_NAMES, OPS } from './lookup.js';
 
 export const INTENTS = {
@@ -11,7 +12,7 @@ export const INTENTS = {
   admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'query', 'add_donor', 'add_spot', 'add_vehicle', 'answer', 'skip', 'change', 'yes', 'cancel', 'help', 'other'],
 };
 
-const EMPTY = { items: [], servings: null, ready_by: null, safe_until: null, pickup_location: null, opportunity_id: null, target_id: null, reason: null, place: {}, field: null, query: null };
+const EMPTY = { items: [], servings: null, ready_by: null, safe_until: null, pickup_location: null, opportunity_id: null, target_id: null, reason: null, place: {}, field: null, query: null, check: {} };
 
 const UNIT_WORDS = {
   KG: 'kgs?|kilos?|kilograms?', G: 'g|gms?|grams?', Pieces: 'pieces?|pcs|nos', Plates: 'plates?', Packets: 'packets?|packs?',
@@ -132,7 +133,7 @@ function readAnswer(t, asked) {
   return { intent: 'answer', place: readField(asked, t) };
 }
 
-/** adding: what the agent is waiting for when the admin is adding a record, as { asked }. counting: the driver's pickup, as { foods, asked }. */
+/** adding: what the agent is waiting for when the admin is adding a record, as { asked }. counting: the driver's job, as { stage: 'pickup' | 'delivery', foods, asked }. */
 export function readWithPatterns({ role, text, now, clock = createClock(), adding = null, counting = null }) {
   const out = { ...EMPTY, intent: 'other', items: [] };
   const t = text.trim();
@@ -177,11 +178,19 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
   if (role !== 'admin') {
     if (has(/^\s*what (?:can|do) you do\b/i)) return { ...out, intent: 'help' };
     if (role === 'driver' && asksToCompare(t)) return { ...out, items: [], intent: 'compare' };
-    if (role === 'driver' && !/\d/.test(t)) {
-      if (has(/^\s*(?:yes|yeah|yep|ok|okay|correct|right|sure|confirm(?:ed)?|(?:that|it)(?:'?s| is) (?:right|correct))\b.{0,30}$/i) && !has(/\b(?:on my way|coming|accept\w*|not|but|wrong|except|missing|no)\b/i)) return { ...out, intent: 'yes' };
-      if (counting?.asked && has(/^\s*(?:no|nope|wrong|not (?:right|correct))\s*[.!]*\s*$/i)) return { ...out, intent: 'no' };
+    const waiting = counting?.asked;
+    if (counting?.stage === 'pickup') out.check = readCheck(t, waiting);
+    const checked = Object.keys(out.check).length > 0;
+    if (checked && CHECK[waiting] && out.check[waiting] && !out.items.length) return { ...out, intent: 'pickup' };
+    if (['confirm', 'finish'].includes(waiting) && !checked && !/\d|\?|\b(?:not|no|but|wrong|except|missing|isn'?t|aren'?t|don'?t|yet)\b/i.test(t)) {
+      if (has(/^.{0,40}\b(?:correct|right|all good|looks good)\s*[.!]*$/i) && !counting.foods.some((f) => f.food_item.toLowerCase().split(/\s+/).some((w) => t.toLowerCase().includes(w)))) return { ...out, intent: 'yes' };
+      if (waiting === 'finish' && has(/\b(?:confirm|complete|finish|done)\w*\b.*\bpick\s?-?up\b|\bpick\s?-?up\b.*\b(?:confirm|complete|finish|done)/i)) return { ...out, intent: 'yes' };
     }
-    const own = readOwnQuestion(t, { role, now, clock, hasFood: out.items.length > 0, detailed: Boolean(out.items.length && (out.ready_by || out.safe_until)) || (role === 'donor' && Boolean(out.ready_by || out.safe_until)) });
+    if (role === 'driver' && !checked && !/\d/.test(t)) {
+      if (has(/^\s*(?:yes|yeah|yep|ok|okay|correct|right|sure|confirm(?:ed)?|(?:that|it)(?:'?s| is) (?:right|correct))\b.{0,30}$/i) && !has(/\b(?:on my way|coming|accept\w*|not|but|wrong|except|missing|no)\b/i)) return { ...out, intent: 'yes' };
+      if (waiting && has(/^\s*(?:no|nope|wrong|not (?:right|correct)|(?:no,?\s+)?not yet)\s*[.!]*\s*$/i)) return { ...out, intent: 'no' };
+    }
+    const own = readOwnQuestion(t, { role, now, clock, hasFood: out.items.length > 0 || checked, detailed: Boolean(out.items.length && (out.ready_by || out.safe_until)) || (role === 'donor' && Boolean(out.ready_by || out.safe_until)) });
     if (own) return { ...EMPTY, items: [], intent: 'query', query: own, opportunity_id: out.opportunity_id };
     if (!out.items.length && has(/^\s*how\s+(?:do|can|should)\s+(?:i|we)\b/i)) return { ...out, intent: 'help' };
   }
@@ -195,9 +204,13 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
     else if (has(greeting)) out.intent = 'help';
   } else if (role === 'driver') {
     if (counting) out.items = readCount(t, counting, { unitRe: UNIT_RE, unitOf });
-    if (has(/\b(deliver(ed)?|dropped|handed over)\b/i)) out.intent = 'deliver';
-    else if (counting?.asked && !out.items.length && has(/^\s*(?:it'?s\s+|only\s+)?\d+(?:\.\d+)?\s*[.!]*\s*$/i)) out.intent = 'pickup'; // a number without a unit: ask again
-    else if (out.items.length || has(/\b(picked|pickup|pick up|collected)\b/i) || (counting && has(/\b(?:less|more|short|missing|nothing|not the same|(?:doesn'?t|does not) match|different)\b/i))) out.intent = 'pickup';
+    const pickup = counting?.stage === 'pickup';
+    // Only food that has been handed over counts as delivered: "I will deliver at 5" and "not delivered yet" do not.
+    if (has(/\b(deliver(ed)?|dropped|handed over)\b|\bdelivery\b.*\b(?:done|complete[d]?|confirm\w*|finished)\b|\bconfirm\b.*\bdelivery\b/i)) out.intent = has(/\b(?:not|no|nobody|never|yet|will|cannot|unable|failed|when|half|part(?:ly|ial\w*)?|some|going to|about to|to deliver|on (?:my|the) way|before)\b|n'?t\b|'ll\b/i) ? 'status' : 'deliver';
+    else if (counting?.stage === 'delivery' && counting.asked && out.items.length) out.intent = 'deliver';
+    else if (Object.keys(out.check).length) out.intent = 'pickup';
+    else if (pickup && counting.asked && !out.items.length && has(/^\s*(?:it'?s\s+|only\s+)?\d+(?:\.\d+)?\s*[.!]*\s*$/i)) out.intent = 'pickup'; // a number without a unit: ask again
+    else if (out.items.length || has(/\b(picked|pickup|pick up|collected)\b/i) || (pickup && has(/\b(?:less|more|short|missing|nothing|not the same|(?:doesn'?t|does not) match|different)\b/i))) out.intent = 'pickup';
     else if (has(/^\s*(ok|okay|yes|accept(ed)?|ack(nowledged?)?|on my way|coming|confirmed?)\b/i)) out.intent = 'ack';
     else if (has(/\b(status|where|address|job|assigned|next|map|location)\b/i)) out.intent = 'status';
     else if (has(greeting)) out.intent = 'help';
@@ -237,10 +250,13 @@ const adminSchema = {
     query: querySchema(FIELD_NAMES, true),
   },
 };
+const UNSAID = 'Not stated';
+const checkSchema = { type: 'object', additionalProperties: false, required: Object.keys(CHECK), properties: Object.fromEntries(Object.entries(CHECK).map(([k, { values }]) => [k, values ? { type: 'string', enum: [...values, UNSAID] } : { type: 'string' }])) };
 const schemaFor = (role) => (role === 'admin' ? adminSchema : {
   type: 'object', additionalProperties: false,
-  required: ['intent', 'items', 'servings', 'ready_by', 'safe_until', 'pickup_location', 'opportunity_id', 'target_id', 'reason', 'query'],
+  required: ['intent', 'items', 'servings', 'ready_by', 'safe_until', 'pickup_location', 'opportunity_id', 'target_id', 'reason', 'query', ...(role === 'driver' ? ['check'] : [])],
   properties: {
+    ...(role === 'driver' && { check: checkSchema }),
     intent: { type: 'string', enum: INTENTS[role] },
     items: {
       type: 'array',
@@ -261,8 +277,10 @@ const schemaFor = (role) => (role === 'admin' ? adminSchema : {
 const ownHelp = (role) => ` query = asking for particular details of their own current or past ${OWN[role].many}, or a list, count or total of them. "query" is used only for that intent; otherwise use empty lists, mention null and order "none". fields = the details asked for, empty if none in particular. filters = the conditions stated; value is "" for missing and present; status is Current (not delivered yet), Past (delivered or closed), Requested, In-Progress, Delivered or Closed; dates are YYYY-MM-DD. If they ask about one ${OWN[role].one} without saying which, filter on status Current. mention = an ID or the name of a person or place. order = most for the latest, least for the oldest. Fields: ${Object.entries(OWN[role].fields).map(([k, v]) => `${k} (${v})`).join(', ')}.`;
 const ROLE_HELP = {
   donor: 'request = giving details of surplus food to rescue (including answers that fill in missing details); status = asking about their requests; yes/no = answering whether this is a new batch.' + ownHelp('donor'),
-  driver: `ack = accepting the assigned job; pickup = food collected, or giving or correcting the amounts collected; compare = asking what the donor estimated, or whether the collected food matches it; yes / no = answering whether the amounts the agent showed are right; deliver = food handed over; status = asking about the current job in general.
-For pickup, items = the amounts the driver says were collected. The donor's estimate may be given as already known. Use its food names when the driver means the same food. If the driver says a food is as estimated, copy its estimated quantity and unit; if they say the rest, or everything, is as estimated, do that for each food not yet counted, or for all of them; if they say a food was missing or not given, use quantity 0 and its estimated unit. If they give an amount without saying which food, use the name "${UNNAMED}". Never copy the estimate for a food the driver did not speak about.` + ownHelp('driver'),
+  driver: `ack = accepting the assigned job; pickup = food collected, or giving or correcting the amounts collected, or answering a food check question; compare = asking what the donor estimated, or whether the collected food matches it; yes / no = answering whether what the agent just showed or asked is right; deliver = the food has been handed over, never when it is only planned, partly done or has not happened; status = asking about the current job in general.
+For pickup, items = the amounts the driver says were collected. The donor's estimate may be given as already known. Use its food names when the driver means the same food. If the driver says a food is as estimated, copy its estimated quantity and unit; if they say the rest, or everything, is as estimated, do that for each food not yet counted, or for all of them; if they say a food was missing or not given, use quantity 0 and its estimated unit. If they give an amount without saying which food, use the name "${UNNAMED}". Never copy the estimate for a food the driver did not speak about.
+For deliver, items = the amounts they say were delivered, or empty.
+"check" = the food check: type (cooked or packaged), time_cooked (their words for when it was cooked or how long ago, "unsure" if they don't know, empty if not stated), held (kept hot or chilled; No = neither), covered (container covered), normal (looks and smells normal). Use "${UNSAID}" for everything the message does not clearly answer. If the agent asked one of these, a short reply such as "yes", "no" or "hot" answers that one. If any part of the food looks or smells wrong, normal is No.` + ownHelp('driver'),
   admin: `pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary; query = asking what the records say about donors, hunger spots, drivers and vehicles, opportunities or distances (use status only for the general progress of opportunities); add_donor / add_spot / add_vehicle = starting to add a new donor, hunger spot, or driver with their vehicle. Only while the agent is adding one: answer = giving any of its details, or a corrected detail; skip = they do not have the detail asked for; change = something is wrong but not what the new value is; yes = confirming the summary; cancel = stop adding it. "place" holds the details of the record being added, with the 6-digit pincode kept out of the address; for a driver use vehicle_number, driver (their name), phone, last_pincode and available (true or false, including when they answer yes or no to whether the driver is available); use null for anything not stated.
 "query" is used only for the query intent; otherwise use table "none", empty lists, mention null and order "none". table = the records asked about. fields = the details asked for, empty if none in particular. filters = the conditions stated, each on a field of that table; value is "" for missing and present. mention = the name, ID or vehicle number of a particular record, or for distances the two places. order = most or least for the hunger spots with the most or fewest people, or the latest or oldest opportunity.
 ${Object.entries(TABLES).map(([k, t]) => `${k}: ${Object.keys(t.fields).join(', ')}`).join('\n')}
@@ -296,7 +314,7 @@ export function createReader({ config, client = null, clock = createClock(config
     try {
       const p = JSON.parse(response.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
       if (!INTENTS[role].includes(p.intent)) return { usage, parsed: null, why: 'unknown intent' };
-      return { usage, parsed: { ...EMPTY, ...p, place: p.place || {}, ready_by: clock.parse(p.ready_by), safe_until: clock.parse(p.safe_until) } };
+      return { usage, parsed: { ...EMPTY, ...p, place: p.place || {}, check: cleanCheck(p.check), ready_by: clock.parse(p.ready_by), safe_until: clock.parse(p.safe_until) } };
     } catch { return { usage, parsed: null, why: 'unreadable reply' }; }
   }
 

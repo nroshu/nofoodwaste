@@ -19,6 +19,7 @@ export async function fakeClaude({ now = Date.now } = {}) {
     const iso = (ms) => (ms ? clock.isoLocal(ms) : null);
     if (r.query && role !== 'admin') r.query = { fields: r.query.fields || [], filters: r.query.filters || [], order: r.query.order || 'none', mention: r.query.mention || /\bOPP\d+/.exec(text)?.[0] || null };
     else if (r.query) r.query = { ...r.query, table: r.query.table || 'none', mention: r.query.mention || (!r.query.table || r.query.table === 'distances' || /\b(?:DN|HSP|OPP|TS)\d/.test(r.query.text) ? r.query.text : null) }; // like Claude: only when a record is named
+    if (role === 'driver') r.check = { type: 'Not stated', time_cooked: '', held: 'Not stated', covered: 'Not stated', normal: 'Not stated', ...r.check }; else delete r.check;
     if (r.query) { delete r.query.text; delete r.query.single; }
     const fields = { ...r, items: r.items.map((i) => ({ servings: null, ...i })), ready_by: iso(r.ready_by), safe_until: iso(r.safe_until) };
     res.writeHead(200, { 'content-type': 'application/json' });

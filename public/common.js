@@ -92,18 +92,35 @@ export function photoPicker(label) {
   const input = h('input', { type: 'file', accept: 'image/*', multiple: true });
   return {
     el: h('label', {}, label, input),
-    read: () => Promise.all([...input.files].slice(0, 4).map(async (file) => {
-      const img = await createImageBitmap(file).catch(() => { throw new Error('That file is not a photo this browser can read.'); });
-      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
-      const c = h('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) });
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      return c.toDataURL('image/jpeg', 0.85);
-    })),
+    read: () => Promise.all([...input.files].slice(0, 4).map(shrink)),
   };
+}
+async function shrink(file) {
+  const img = await createImageBitmap(file).catch(() => { throw new Error('That file is not a photo this browser can read.'); });
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = h('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
+/** The photo button in the chat, and the photos chosen but not sent yet. */
+function chatPhotos(fail) {
+  let list = [];
+  const tray = h('div', { class: 'tray', hidden: true });
+  const draw = () => { tray.hidden = !list.length; tray.replaceChildren(...list.map((src, i) => h('div', {}, h('img', { src, alt: `Photo ${i + 1} to send` }), h('button', { type: 'button', class: 'small', 'aria-label': `Remove photo ${i + 1}`, onclick: () => { list.splice(i, 1); draw(); } }, 'Remove')))); };
+  const input = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: async () => {
+    const files = [...input.files]; input.value = '';
+    try {
+      if (list.length + files.length > 4) throw new Error('You can send up to 4 photos at a time.');
+      const added = await Promise.all(files.map(shrink)); list = [...list, ...added]; draw();
+    } catch (x) { fail(x); }
+  } });
+  const button = h('button', { type: 'button', onclick: () => input.click() }, 'Photo');
+  return { tray, input, button, take: () => { const p = list; list = []; draw(); return p; }, back: (p) => { list = p; draw(); } };
 }
 
 /** Signs in, then keeps the page up to date. */
-export function start({ role, title, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
+export function start({ role, title, photos = false, userLabel, userProps = {}, signInExtra = () => [], who, view, onAction }) {
   const app = document.getElementById('app');
   let state = null, shell = null, timer = null;
 
@@ -118,18 +135,21 @@ export function start({ role, title, userLabel, userProps = {}, signInExtra = ()
   function build() {
     const log = h('div', { class: 'log', 'aria-live': 'polite' });
     const about = h('select', { 'aria-label': 'Which opportunity this is about' });
-    const text = h('textarea', { required: true, maxLength: 2000, placeholder: 'Write a message', 'aria-label': 'Message', onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send.requestSubmit(); } } });
+    const pics = photos ? chatPhotos((x) => fail(x)) : null;
+    const text = h('textarea', { required: !photos, maxLength: 2000, placeholder: 'Write a message', 'aria-label': 'Message', onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send.requestSubmit(); } } });
     const btn = h('button', { class: 'primary' }, 'Send');
     const send = h('form', { onsubmit: async (e) => {
-      e.preventDefault(); if (!text.value.trim() || btn.disabled) return;
-      btn.disabled = true; const t = text.value; text.value = '';
-      try { await api(role, 'chat', { text: t, about: about.value || undefined }); await refresh(); } catch (x) { text.value = t; fail(x); } finally { btn.disabled = false; text.focus(); }
-    } }, text, btn);
+      e.preventDefault(); if (btn.disabled) return;
+      const t = text.value, p = pics?.take() || [];
+      if (!t.trim() && !p.length) return;
+      btn.disabled = true; text.value = ''; alert.hidden = true;
+      try { await api(role, 'chat', { text: t, about: about.value || undefined, photos: p.length ? p : undefined }); await refresh(); } catch (x) { text.value = t; pics?.back(p); fail(x); } finally { btn.disabled = false; text.focus(); }
+    } }, pics && [pics.input, pics.button], text, btn);
     const main = h('div', { class: 'main' });
     const name = h('span', { class: 'who' });
     const alert = h('p', { class: 'error', role: 'alert', hidden: true });
     app.replaceChildren(h('header', { class: 'top' }, h('h1', {}, title), name, h('button', { onclick: async () => { await api(role, 'logout', {}); signIn(); } }, 'Sign out')),
-      h('div', { class: 'layout' }, h('div', { class: 'main' }, alert, main), h('aside', { class: 'chat' }, h('div', { class: 'head' }, h('h2', {}, 'Food rescue agent'), role === 'admin' && h('label', {}, 'About', about)), log, send)));
+      h('div', { class: 'layout' }, h('div', { class: 'main' }, alert, main), h('aside', { class: 'chat' }, h('div', { class: 'head' }, h('h2', {}, 'Food rescue agent'), role === 'admin' && h('label', {}, 'About', about)), log, pics?.tray, send)));
     shell = { log, main, name, about, alert, last: '', lastMsg: -1 };
   }
   function fail(x) { if (x.status === 401) return signIn('You have been signed out. Please sign in again.'); if (shell) { shell.alert.textContent = x.message; shell.alert.hidden = false; } }
@@ -150,7 +170,7 @@ export function start({ role, title, userLabel, userProps = {}, signInExtra = ()
     const lastId = messages.at(-1)?.id ?? 0;
     if (lastId !== shell.lastMsg) {
       shell.lastMsg = lastId;
-      shell.log.replaceChildren(...(messages.length ? messages.map((m) => h('div', { class: `msg ${m.sender}` }, h('p', { class: 'pre' }, m.text), photoRow(m.photos),
+      shell.log.replaceChildren(...(messages.length ? messages.map((m) => h('div', { class: `msg ${m.sender}` }, m.text && h('p', { class: 'pre' }, m.text), photoRow(m.photos),
         m.actions.length ? h('div', { class: 'row' }, m.actions.map((a) => h('button', { class: 'small', onclick: () => onAction(a, state, { act, tryAct, redraw }) }, a.label))) : null, h('time', {}, fmt(m.at)))) : [h('p', { class: 'soft' }, 'Messages about your food rescues appear here.')]));
       shell.log.scrollTop = shell.log.scrollHeight;
     }

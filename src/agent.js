@@ -2,7 +2,8 @@
 import { Buffer } from 'node:buffer';
 import { randomInt } from 'node:crypto';
 import { hashPassword, checkPassword, normalizeVehicle, newToken, sha256 } from './auth.js';
-import { mergeCount, compareCount } from './count.js';
+import { mergeCount, compareCount, UNNAMED } from './count.js';
+import { CHECK, nextCheck, cleanCheck, checkText, badAnswers } from './check.js';
 import { answerQuestion, answerOwnQuestion, namesRecord } from './lookup.js';
 import { matchSpot, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
@@ -353,6 +354,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     if (before.vehicle_id && before.vehicle_id !== v.id) say('driver', before.vehicle_id, `${id} has been given to another vehicle. You don't need to collect it.`, { opp: id });
     const pickup = eta ?? plan(before, v).pickup;
     setOpp(id, { vehicle_id: v.id, driver_name: v.driver, pickup_eta: pickup, ack_due: now() + rules.ack_minutes * MIN, acked_at: null });
+    if (before.vehicle_id !== v.id) clearWaiting(id);
     const o = getOpp(id);
     const what = itemText(JSON.parse(o.estimated_count));
     const when = pickup ? `about ${time(pickup)}` : 'time not known yet';
@@ -388,6 +390,12 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return id;
   }
 
+  // Photos sent in chat wait here until the driver confirms the pickup or delivery. Until then they are not proof, and only the driver sees them.
+  const MAX_PHOTOS = 4;
+  const waitingPhotos = (id) => all("SELECT id FROM photos WHERE opportunity_id=? AND stage='waiting' ORDER BY created_at, rowid", id).map((p) => p.id);
+  const usePhotos = (id, stage) => { const ids = waitingPhotos(id); run("UPDATE photos SET stage=? WHERE opportunity_id=? AND stage='waiting'", stage, id); return ids; };
+  function clearWaiting(id) { run("DELETE FROM photos WHERE opportunity_id=? AND stage='waiting'", id); run('DELETE FROM counts WHERE opportunity_id=?', id); }
+
   // ---------- steps 8 and 9: pickup and mismatch ----------
   function pickup(vehicleId, b) {
     return tx(() => {
@@ -410,11 +418,12 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         covered: pick(c.covered, ['Yes', 'No', 'Unsure'], 'is the container covered?'),
         normal: pick(c.normal, ['Yes', 'No', 'Unsure'], 'does it look and smell normal?'),
       };
-      need(Array.isArray(b.photos) && b.photos.length, 'Add at least one photo of the food.');
-      const photos = b.photos.slice(0, 4).map((p) => savePhoto(o, 'pickup', p, o.driver_name));
+      const sent = Array.isArray(b.photos) ? b.photos.slice(0, MAX_PHOTOS) : [];
+      need(sent.length || waitingPhotos(o.id).length, 'Add at least one photo of the food.');
+      const photos = [...usePhotos(o.id, 'pickup'), ...sent.map((p) => savePhoto(o, 'pickup', p, o.driver_name))];
       setOpp(o.id, { status: 'In-Progress', food_collected: 1, pickedup_at: now(), acked_at: o.acked_at || now(), actual_count: JSON.stringify(items), checklist: JSON.stringify(checklist) });
       run('DELETE FROM counts WHERE opportunity_id=?', o.id);
-      addNote(o, `Food check: ${checklist.type}; cooked ${checklist.time_cooked}; held hot or chilled: ${checklist.held}; covered: ${checklist.covered}; looks and smells normal: ${checklist.normal}.`);
+      addNote(o, `Food check: ${checkText(checklist)}.`);
       run("UPDATE approvals SET status='resolved', decision='Food was picked up', decided_at=? WHERE opportunity_id=? AND kind='no-ack' AND status='open'", now(), o.id);
       const note = `${o.id} is In-Progress. ${o.driver_name} picked up ${itemText(items)} at ${time(now())}.`;
       sayAll(o, { admin: note, donor: note, driver: `${o.id} is In-Progress. Deliver to ${o.spot_name} before ${time(o.safe_until)}.` }, { photos });
@@ -433,8 +442,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
             { label: "Don't deliver this food", effect: { type: 'block' } }],
         });
       }
-      const bad = [checklist.type === 'Unsure' && 'cooked or packaged', /unsure|don'?t know|not sure/i.test(checklist.time_cooked) && 'time cooked', ['No', 'Unsure'].includes(checklist.held) && 'held hot or chilled',
-        checklist.covered !== 'Yes' && 'container covered', checklist.normal !== 'Yes' && 'looks and smells normal'].filter(Boolean);
+      const bad = badAnswers(checklist);
       if (bad.length) {
         raise('safety', {
           opp: o.id, title: `food safety check on ${o.id}`,
@@ -461,7 +469,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     if (o.vehicle_id) say('driver', o.vehicle_id, `${o.id} is past its safe until time. Don't hand the food over. I've asked the NGO admin what to do.`, { opp: o.id });
   }
 
-  function deliver(vehicleId, b) {
+  /** difference: what the driver said in chat if the amount delivered is not the amount collected. */
+  function deliver(vehicleId, b, difference = '') {
     const id = str(b.id, 20);
     const late = tx(() => {
       const o = driverOpp(vehicleId, id);
@@ -472,18 +481,21 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return tx(() => {
       const o = driverOpp(vehicleId, id);
       need(o.status === 'In-Progress', o.status === 'Requested' ? 'Confirm the pickup first.' : 'This job is already marked as delivered.');
-      need(Array.isArray(b.photos) && b.photos.length, 'Add at least one photo of the delivery.');
-      const photos = b.photos.slice(0, 4).map((p) => savePhoto(o, 'delivery', p, o.driver_name));
+      const sent = Array.isArray(b.photos) ? b.photos.slice(0, MAX_PHOTOS) : [];
+      need(sent.length || waitingPhotos(id).length, 'Add at least one photo of the delivery.');
+      const photos = [...usePhotos(id, 'delivery'), ...sent.map((p) => savePhoto(o, 'delivery', p, o.driver_name))];
+      run('DELETE FROM counts WHERE opportunity_id=?', id);
+      if (difference) addNote(o, difference);
       setOpp(id, { status: 'Delivered', delivered_at: now(), delivered_by: o.driver_name });
       run('UPDATE vehicles SET last_pincode=? WHERE id=?', o.spot_pincode, o.vehicle_id);
       const note = `${id} is Delivered. ${o.driver_name} delivered the food to ${o.spot_name} at ${time(now())}.`;
       sayAll(o, { donor: note, driver: `${id} is Delivered. Your vehicle is free for new pickups. Thank you.` }, { photos });
-      sayAdmin(`${note} Please check the proof and close it.`, { opp: id, photos, actions: [{ type: 'opportunity', id, label: 'Check and close' }] });
+      sayAdmin(`${note}${difference ? ` ${difference}` : ''} Please check the proof and close it.`, { opp: id, photos, actions: [{ type: 'opportunity', id, label: 'Check and close' }] });
     });
   }
 
   // ---------- step 11: closure, cost report ----------
-  const photosOf = (id) => all('SELECT id, stage FROM photos WHERE opportunity_id=? ORDER BY created_at', id);
+  const photosOf = (id) => all("SELECT id, stage FROM photos WHERE opportunity_id=? AND stage<>'waiting' ORDER BY created_at", id);
   function proofGaps(o) {
     const p = photosOf(o.id);
     return [!p.some((x) => x.stage === 'pickup') && 'pickup photo', !p.some((x) => x.stage === 'delivery') && 'delivery photo', !o.delivered_at && 'delivery time', !o.actual_count && 'actual quantities'].filter(Boolean);
@@ -498,6 +510,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       const people = Number(people_fed);
       need(missing.length || (Number.isInteger(people) && people >= 0), 'Enter the number of people fed, as reported by the hunger spot.');
       setOpp(id, { status: 'Closed', closed_at: now(), proof_status: missing.length ? 'Closed-Without-Proof' : 'Complete', closure_reason: why || null, people_fed_confirmed: missing.length ? null : people });
+      clearWaiting(id);
       run("UPDATE approvals SET status='resolved', decision='Opportunity closed', decided_at=? WHERE opportunity_id=? AND status='open'", now(), id);
       const note = missing.length ? `${id} is Closed without proof (missing: ${missing.join(', ')}). Reason: ${why}. It is not counted in the confirmed totals.` : `${id} is Closed with full proof. ${people} people fed.`;
       sayAll(o, { admin: note, donor: missing.length ? `${id} is Closed.` : `${id} is Closed. Your food fed ${people} people. Thank you.`, driver: `${id} is Closed.` });
@@ -567,6 +580,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       const o = getOpp(id);
       need(o.status === 'Requested' && !openHolds(id).length, 'This can only be done before pickup, with no decision waiting.');
       setOpp(id, { vehicle_id: null, driver_name: null, blocked: 0 });
+      clearWaiting(id);
       if (o.vehicle_id) say('driver', o.vehicle_id, `${id} is being reassigned. Please wait for a new message.`, { opp: id });
       assignSpot(id);
     });
@@ -581,6 +595,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       const why = required(reason, 'reason', 500);
       // No times, photos or quantities are filled in: they were not recorded, so closing it will still ask for proof.
       setOpp(id, { status });
+      clearWaiting(id);
       addNote(o, `Admin set the status to ${status}. Reason: ${why}`);
       const t = `${id} is ${status}, set by the NGO admin.`;
       sayAll(o, { admin: `${t} Reason: ${why}`, donor: t, driver: t });
@@ -594,7 +609,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       const why = required(reason, 'reason', 500);
       const t = `${id} was deleted by the NGO admin.`;
       sayAll(o, { admin: `${t} Reason: ${why}`, donor: t, driver: t });
-      for (const table of ['photos', 'approvals', 'opportunities']) run(`DELETE FROM ${table} WHERE ${table === 'opportunities' ? 'id' : 'opportunity_id'}=?`, id);
+      for (const table of ['photos', 'approvals', 'counts', 'opportunities']) run(`DELETE FROM ${table} WHERE ${table === 'opportunities' ? 'id' : 'opportunity_id'}=?`, id);
       audit('admin', 'deleted', `${id}: ${why}`);
     });
   }
@@ -658,7 +673,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   // ---------- chat ----------
   const HELP = {
     donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "driver\'s phone number", "my past requests" or "how much did I donate this month".',
-    driver: 'I can show your current job, record that you accept it, compare the food you collect with the donor\'s estimate, and take the pickup and delivery details with photos. When you collect the food, tell me the amounts, for example "collected 25 kg rice and 10 kg dal", or "same as estimated". You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday".',
+    driver: 'I can show your current job, record that you accept it, compare the food you collect with the donor\'s estimate, and record your pickup and delivery. When you collect the food, tell me the amounts, for example "collected 25 kg rice and 10 kg dal" or "same as estimated", answer the food check, and send a photo with the photo button. When you have handed it over, say "delivered" and send a photo. You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday".',
     admin: 'I can answer questions about the records, add donors, hunger spots and drivers, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "phone of DN4", "which drivers are free", "add a hunger spot", "add a driver", "what is pending" or "status OPP0001".',
   };
   const OUT_OF_SCOPE = 'I can only help with food rescue, so I can\'t answer that.';
@@ -700,45 +715,115 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
 
   // ---------- the driver's count of the collected food ----------
   const estimateOf = (o) => JSON.parse(o.estimated_count);
+  const collectedOf = (o) => JSON.parse(o.actual_count || o.estimated_count);
+  const jobOf = (userId) => one("SELECT * FROM opportunities WHERE vehicle_id=? AND status IN ('Requested','In-Progress') ORDER BY n DESC", Number(userId));
+  /** What the driver has said in chat so far. details: the food check before pickup, or { difference } before delivery. */
   function countOf(o) {
     const c = one('SELECT * FROM counts WHERE opportunity_id=? AND vehicle_id=?', o.id, o.vehicle_id);
-    return c && { items: JSON.parse(c.items), confirmed: Boolean(c.confirmed) };
+    return c && { items: JSON.parse(c.items), confirmed: Boolean(c.confirmed), details: JSON.parse(c.details) };
   }
-  /** What the reader needs to know: the estimate, what is counted, and what the agent is waiting for. */
-  function countingFor(userId) {
-    const o = one("SELECT * FROM opportunities WHERE vehicle_id=? AND status='Requested' ORDER BY n DESC", Number(userId));
-    if (!o) return null;
-    const c = countOf(o);
-    const foods = estimateOf(o).map((e) => ({ food_item: e.food_item, quantity: e.quantity, unit: e.unit, counted: Boolean(c?.items.some((i) => normName(i.food_item) === normName(e.food_item))) }));
-    return { foods, asked: !c || c.confirmed ? null : foods.every((f) => f.counted) ? 'confirm' : 'amounts' };
-  }
-  const finishPickup = (o, items, label = 'Confirm pickup') => [{ type: 'pickup', id: o.id, items, label }];
-  const warnGap = (o, items) => (mismatchPercent(estimateOf(o), items) > rules.mismatch_percent ? `\nThat is more than ${rules.mismatch_percent}% different, so after the pickup I'll ask the NGO admin to decide before you deliver.` : '');
-  const nextStep = (o, items) => ({ opp: o.id, text: `Quantities confirmed for ${o.id}: ${itemText(items.filter((i) => i.quantity > 0))}.${warnGap(o, items)}\nTo finish the pickup, answer the food check and add a photo.`, actions: finishPickup(o, items, 'Food check and photo') });
+  const saveCount = (o, items, confirmed, details) => run('INSERT OR REPLACE INTO counts (opportunity_id,vehicle_id,items,confirmed,details,updated_at) VALUES (?,?,?,?,?,?)', o.id, o.vehicle_id, JSON.stringify(items), confirmed ? 1 : 0, JSON.stringify(details), now());
 
-  function countChat(o, p) {
+  const ASKED = {
+    amounts: 'The agent asked how much was collected.', confirm: 'The agent showed the amounts and asked if they are right.', photo: 'The agent asked for a photo.',
+    finish: 'The agent showed a summary and asked the driver to confirm the pickup.', delivered: 'The agent asked whether the food has been delivered, or for a delivery photo.',
+  };
+  /** The one thing the agent is waiting for before the pickup can be confirmed. */
+  function pickupNeeds(o, c) {
+    if (!c) return null;
+    if (compareCount(estimateOf(o), c.items).missing.length) return 'amounts';
+    const check = nextCheck(c.details), photo = waitingPhotos(o.id).length > 0;
+    if (!check && photo) return 'finish'; // the summary also shows the amounts
+    return !c.confirmed ? 'confirm' : check || 'photo';
+  }
+  /** What the reader needs to know: the foods, what is counted, and what the agent is waiting for. */
+  function countingFor(userId) {
+    const o = jobOf(userId);
+    if (!o) return null;
+    const c = countOf(o), pickup = o.status === 'Requested';
+    const foods = (pickup ? estimateOf(o) : collectedOf(o)).map((e) => ({ food_item: e.food_item, quantity: e.quantity, unit: e.unit, counted: Boolean(c?.items.some((i) => normName(i.food_item) === normName(e.food_item))) }));
+    return { stage: pickup ? 'pickup' : 'delivery', foods, asked: pickup ? pickupNeeds(o, c) : c ? 'delivered' : null };
+  }
+  const useForm = (o, items) => [{ type: 'pickup', id: o.id, items, label: 'Use the form' }];
+  const photoCount = (n) => `${n} photo${n === 1 ? '' : 's'}`;
+  const PHOTO_HOW = 'use the photo button next to the message box';
+  const warnGap = (o, items) => (mismatchPercent(estimateOf(o), items) > rules.mismatch_percent ? `That is more than ${rules.mismatch_percent}% different, so after the pickup I'll ask the NGO admin to decide before you deliver.` : '');
+
+  /** Collects the amounts, the food check and a photo, in any order, then confirms the pickup when the driver says yes to the summary. */
+  function pickupChat(o, p, added) {
     if (openHolds(o.id).length || o.blocked) return { opp: o.id, text: 'Please wait: the NGO admin has a decision to make on this job.' };
     const estimated = estimateOf(o);
-    const before = countOf(o);
-    const save = (items, confirmed) => run('INSERT OR REPLACE INTO counts (opportunity_id,vehicle_id,items,confirmed,updated_at) VALUES (?,?,?,?,?)', o.id, o.vehicle_id, JSON.stringify(items), confirmed ? 1 : 0, now());
-    const said = cleanItems(p.items).filter((i) => i.unit);
-    if (p.intent === 'yes' && !said.length) {
-      if (before.confirmed) return nextStep(o, before.items);
-      if (!compareCount(estimated, before.items).missing.length) {
-        if (!before.items.some((i) => i.quantity > 0)) return { opp: o.id, text: 'There is no food to pick up in that count. Please contact the NGO admin, or send the right amounts.' };
-        save(before.items, true);
-        return nextStep(o, before.items);
-      }
-    }
-    if (p.intent === 'no' && !said.length) return { opp: o.id, text: 'What is the right amount? For example: "' + `${estimated[0].food_item} 20 kg` + '".' };
-    const { items, unclear } = mergeCount(estimated, before?.items || [], said);
+    const before = countOf(o) || { items: [], confirmed: false, details: {} };
+    const asked = pickupNeeds(o, added ? null : countOf(o)); // a new photo is shown in the summary before anything is confirmed
+    const answers = Object.fromEntries(Object.entries(cleanCheck(p.check)).filter(([k, v]) => before.details[k] !== v));
+    const checking = Object.keys(answers).length > 0;
+    const inList = (i) => normName(i.food_item) !== UNNAMED && estimated.some((e) => mergeCount([e], [], [i]).items[0]?.food_item === e.food_item);
+    const said = cleanItems(p.items).filter((i) => i.unit && !(checking && !isWeight(i.unit) && !inList(i))); // "covered, in 3 boxes" is not an amount of food
+    const only = (intent) => p.intent === intent && !said.length && !checking;
+
+    if (only('no') && asked === 'confirm') return { opp: o.id, text: `What is the right amount? For example: "${estimated[0].food_item} 20 kg".` };
+    if (only('no') && asked === 'finish') return { opp: o.id, text: 'What should I correct? Send the right amount, for example "' + `${estimated[0].food_item} 20 kg` + '", or the right food check answer, for example "not covered".' };
+    const details = { ...before.details, ...answers };
+    const { items, unclear } = said.length ? mergeCount(estimated, before.items, said) : { items: before.items, unclear: [] };
     const { lines, missing, same } = compareCount(estimated, items);
-    save(items, same && !unclear.length);
-    if (same && !unclear.length) return nextStep(o, items);
+    const changed = JSON.stringify(items) !== JSON.stringify(before.items);
+    const agreed = only('yes') && ['confirm', 'finish'].includes(asked);
+    if (agreed && !items.some((i) => i.quantity > 0)) return { opp: o.id, text: 'There is no food to pick up in that count. Please contact the NGO admin, or send the right amounts.' };
+    const confirmed = !unclear.length && !missing.length && (same || agreed || (before.confirmed && !changed));
+    saveCount(o, items, confirmed, details);
+    const total = waitingPhotos(o.id).length;
+    const have = itemText(items.filter((i) => i.quantity > 0));
+
+    if (agreed && asked === 'finish') {
+      const { held } = pickup(o.vehicle_id, { id: o.id, items, checklist: details, photos: [] });
+      return { opp: o.id, text: `I've recorded the pickup of ${have}, with ${photoCount(total)}. ${held ? 'Please don\'t deliver it until the NGO admin decides.' : 'When you have handed the food over, say "delivered" and send a photo here.'}` };
+    }
+    const reply = (...text) => ({ opp: o.id, text: [added && `Photo added. I have ${photoCount(total)} for this pickup.`, ...text].filter(Boolean).join('\n'), actions: useForm(o, items) });
+    const noted = checking && `Noted: ${Object.keys(answers).map((k) => ({ type: answers.type, time_cooked: `time cooked: ${answers.time_cooked}`, held: `held hot or chilled: ${answers.held}`, covered: `covered: ${answers.covered}`, normal: `looks and smells normal: ${answers.normal}` })[k]).join('; ')}.`;
     const which = unclear.map((i) => `Which food is the ${itemText([{ ...i, food_item: '' }]).trim()}: ${i.among.join(' or ')}?`);
-    if (!items.length) return { opp: o.id, text: [`The donor estimated ${itemText(estimated)} for ${o.id}.`, ...(which.length ? which : ['How much did you collect? Give each food with its amount and unit, or reply "same as estimated".'])].join('\n'), actions: finishPickup(o, []) };
-    const ask = which.length ? which : missing.length ? [`How much ${missing.join(' and ')} did you collect? You can also reply "same as estimated" or "missing".`] : [`${warnGap(o, items).trim()}`, 'Is this right? Reply yes, or send the correct amount.'].filter(Boolean);
-    return { opp: o.id, text: [`${o.id}, compared with the donor's estimate:`, ...lines, ...ask].join('\n'), actions: finishPickup(o, items) };
+    if (!items.length) return reply(noted, `The donor estimated ${itemText(estimated)} for ${o.id}.`, ...(which.length ? which : ['How much did you collect? Give each food with its amount and unit, or reply "same as estimated".']));
+    const compared = [`${o.id}, compared with the donor's estimate:`, ...lines];
+    if (which.length) return reply(noted, ...compared, ...which);
+    if (missing.length) return reply(noted, ...compared, `How much ${missing.join(' and ')} did you collect? You can also reply "same as estimated" or "missing".`);
+
+    const step = pickupNeeds(o, countOf(o));
+    if (step === 'finish') {
+      const bad = badAnswers(details);
+      return reply(`Please check ${o.id} before I confirm the pickup:`, ...lines, `Food check: ${checkText(details)}`, `Photos: ${total}`, warnGap(o, items),
+        bad.length && `Because of the food check (${bad.join(', ')}), I'll ask the NGO admin to decide before you deliver.`, 'Reply yes to confirm the pickup, or send a correction.');
+    }
+    if (step === 'confirm') return reply(noted, ...compared, warnGap(o, items), 'Is this right? Reply yes, or send the correct amount.');
+    const news = (!before.confirmed || changed) && [`Quantities confirmed for ${o.id}: ${have}.`, warnGap(o, items)].filter(Boolean).join('\n');
+    if (step === 'photo') return reply(noted, news, `Now send a photo of the food: ${PHOTO_HOW}.`);
+    return reply(noted, news, !Object.keys(details).length && 'Next is the food check. You can answer one question at a time, or all together, for example: "cooked 1 hour ago, held hot, covered, looks and smells normal".', CHECK[step].ask);
+  }
+
+  /** Delivery needs the driver's word that the food was handed over, and a photo. */
+  function deliverChat(o, p, added) {
+    const c = countOf(o); // there is one only while the agent is waiting for an answer about the delivery
+    const total = waitingPhotos(o.id).length;
+    const reply = (text) => ({ opp: o.id, text: [added && 'Photo added.', text].filter(Boolean).join(' '), actions: [{ type: 'deliver', id: o.id, label: 'Use the form' }] });
+    if (p.intent === 'no') {
+      run('DELETE FROM counts WHERE opportunity_id=?', o.id);
+      const kept = usePhotos(o.id, 'pickup').length; // taken before the delivery, so it cannot be proof of it
+      return { opp: o.id, text: `${o.id} is not marked as delivered.${kept ? ` I've kept ${photoCount(kept)} with the pickup photos.` : ''} When you have handed the food over, say "delivered" and send a photo.` };
+    }
+    const collected = collectedOf(o);
+    const said = p.intent === 'deliver' ? mergeCount(collected, [], cleanItems(p.items).filter((i) => i.unit)).items : [];
+    const differs = said.length > 0 && !compareCount(collected.filter((e) => said.some((i) => normName(i.food_item) === normName(e.food_item))), said).same;
+    const difference = differs ? `The driver said ${itemText(said)} was delivered; ${itemText(collected)} was collected.` : said.length ? '' : c?.details.difference || '';
+    const amounts = said.length ? itemText(said) : c?.details.amounts || itemText(collected);
+    const told = p.intent === 'deliver' || p.intent === 'yes' || Boolean(c?.details.told);
+    const settled = !difference || p.intent === 'yes' || Boolean(c?.details.settled && !differs);
+    saveCount(o, [], false, { told, difference, settled, amounts });
+    if (told && (openHolds(o.id).length || o.blocked)) return { opp: o.id, text: `Please hold the food: the NGO admin has to decide before it can be delivered, or has said not to deliver it.${total ? ' I\'ve kept your photo.' : ''}` };
+    if (!told) return reply(`Have you handed over the food from ${o.id} to ${o.spot_name}? Reply yes to mark it as delivered, or no.`);
+    if (!settled) return reply(`You collected ${itemText(collected)}, and you said ${amounts} was delivered. Reply yes if that is right, and I'll tell the NGO admin. If not, send the right amount.`);
+    if (!total) return reply(`To mark ${o.id} as delivered, send a photo of the delivery: ${PHOTO_HOW}.`);
+    if (now() > o.safe_until) raiseLate(o);
+    if (openHolds(o.id).length || o.blocked) return { opp: o.id, text: 'Please hold the food: the NGO admin has to decide before it can be delivered, or has said not to deliver it. I\'ve kept your photo.' };
+    deliver(o.vehicle_id, { id: o.id, photos: [] }, difference);
+    return { opp: o.id, text: `I've recorded the delivery of ${amounts} to ${o.spot_name}, with ${photoCount(total)}.` };
   }
 
   /** "Does it match the estimate?", for the current job, or an earlier one of this driver's. */
@@ -754,15 +839,22 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return { opp: o.id, text: [`${o.id}, compared with the donor's estimate:`, ...r.lines, ...(waiting ? [r.missing.length ? `How much ${r.missing.join(' and ')} did you collect?` : 'Is this right? Reply yes, or send the correct amount.'] : [])].join('\n') };
   }
 
-  function driverChat(userId, p) {
+  /** added: how many photos came with this message. */
+  function driverChat(userId, p, added = 0) {
     const o = one("SELECT * FROM opportunities WHERE vehicle_id=? AND status IN ('Requested','In-Progress') ORDER BY n DESC", Number(userId));
-    if (p.intent === 'help') return { opp: o?.id, text: HELP.driver };
-    if (p.intent === 'other') return { opp: o?.id, text: OUT_OF_SCOPE };
-    if (p.intent === 'query' && p.query) return answerOwnQuestion({ ...p.query, mention: p.query.mention || p.opportunity_id }, { role: 'driver', rows: ownRecords('driver', userId), clock });
-    if (p.intent === 'compare') return compareChat(userId, p);
+    if (p.intent === 'help' && !added) return { opp: o?.id, text: HELP.driver };
+    if (p.intent === 'other' && !added) return { opp: o?.id, text: OUT_OF_SCOPE };
+    if (p.intent === 'query' && p.query && !added) return answerOwnQuestion({ ...p.query, mention: p.query.mention || p.opportunity_id }, { role: 'driver', rows: ownRecords('driver', userId), clock });
+    if (p.intent === 'compare' && !added) return compareChat(userId, p);
     if (!o) return { text: 'You have no job right now. I\'ll message you when a pickup is assigned.' };
-    const count = o.status === 'Requested' ? countOf(o) : null;
-    if (count && ['yes', 'no'].includes(p.intent)) return countChat(o, p);
+    const count = countOf(o);
+    const open = o.status === 'Requested';
+    // A photo with other words, such as "here it is", is just a photo.
+    const intent = added && !['pickup', 'deliver', 'yes', 'no'].includes(p.intent) ? 'photo' : p.intent;
+    if (!open && ['deliver', 'photo'].includes(intent)) return deliverChat(o, { ...p, intent }, added);
+    if (count && ['yes', 'no'].includes(intent)) return open ? pickupChat(o, p, added) : deliverChat(o, p, added);
+    if (open && (intent === 'photo' || (added && intent !== 'deliver'))) return pickupChat(o, { ...p, intent: intent === 'yes' ? 'photo' : intent }, added);
+    if (!open && added && intent !== 'pickup') return deliverChat(o, { ...p, intent: 'photo' }, added);
     if (p.intent === 'no') return { opp: o.id, text: 'I have no question waiting for that answer. ' + HELP.driver };
     if (['ack', 'yes'].includes(p.intent)) {
       if (o.status !== 'Requested' || o.acked_at) return { opp: o.id, text: `${o.id} is already accepted.` };
@@ -770,12 +862,12 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       return { opp: o.id, text: `Collect from ${o.donor_name}, ${o.pickup_location}.` };
     }
     if (p.intent === 'pickup') {
-      if (o.status !== 'Requested') return { opp: o.id, text: `${o.id} is already picked up: ${itemText(JSON.parse(o.actual_count))}. To correct it, please contact the NGO admin.` };
-      return countChat(o, p);
+      if (open) return pickupChat(o, p, added);
+      if (added) usePhotos(o.id, 'pickup');
+      return { opp: o.id, text: `${added ? 'I\'ve added that to the pickup photos. ' : ''}${o.id} is already picked up: ${itemText(collectedOf(o))}. To correct the amounts, please contact the NGO admin.` };
     }
     if (p.intent === 'deliver') {
-      if (o.status === 'Requested') return { opp: o.id, text: 'Please confirm the pickup first.', actions: finishPickup(o, count?.items || []) };
-      return { opp: o.id, text: 'Please add a delivery photo to mark it as delivered.', actions: [{ type: 'deliver', id: o.id, label: 'Confirm delivery' }] };
+      return { opp: o.id, text: `${o.id} is not picked up yet. Please confirm the pickup first: tell me how much you collected.${added ? ' I haven\'t kept that photo. Please send it again when you deliver.' : ''}`, dropPhotos: true, actions: useForm(o, count?.items || []) };
     }
     return { opp: o.id, text: `${statusLine(o)} Pickup: ${o.pickup_location}. Safe until ${time(o.safe_until)}.` };
   }
@@ -981,23 +1073,35 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     }
   }
 
-  async function chat(role, userId, rawText, { about } = {}) {
-    const text = required(rawText, 'message', 2000);
+  async function chat(role, userId, rawText, { about, photos = [] } = {}) {
+    const sent = role === 'driver' && Array.isArray(photos) ? photos : [];
+    const text = sent.length ? str(rawText, 2000) : required(rawText, 'message', 2000);
+    need(sent.length <= MAX_PHOTOS, `Send up to ${MAX_PHOTOS} photos.`);
+    need(!sent.length || jobOf(userId), 'You have no job right now, so there is nothing to add a photo to.');
     const draft = role === 'donor' ? one('SELECT * FROM drafts WHERE donor_id=?', userId) : null;
     const context = draft ? (draft.duplicate_of ? 'The agent asked whether this is a new batch.' : `The agent asked the donor for: ${missingText(userId)}. Items so far: ${itemText(JSON.parse(draft.data).items.filter((i) => i.unit)) || 'none'}`) : '';
     const a = role === 'admin' ? getAdding() : null;
     const adding = a && { kind: a.kind, asked: a.asked };
     const counting = role === 'driver' ? countingFor(userId) : null;
-    const known = counting ? `The driver is collecting food. ${counting.asked === 'confirm' ? 'The agent showed the amounts and asked if they are right.' : counting.asked ? 'The agent asked how much was collected.' : 'The agent has not asked about the amounts.'} The donor's estimate, and what is counted so far: ${JSON.stringify(counting)}` : a ? `The agent is adding a new ${ADDING[a.kind].label} and asked for: ${a.asked}. Details so far: ${JSON.stringify(a.data)}` : role === 'admin' && about ? `The admin picked the opportunity ${str(about, 20)}. "The driver", "the donor" or "it" without a name refers to that opportunity.` : context;
-    const { parsed, usage } = await reader.read({ role, text, now: now(), context: known, adding, counting });
+    const known = counting ? `${counting.stage === 'delivery' ? 'The driver has picked up the food and is delivering it.' : 'The driver is collecting food.'} ${CHECK[counting.asked] ? `The agent asked: ${CHECK[counting.asked].ask}` : ASKED[counting.asked] || 'The agent has not asked anything.'} The donor's estimate, or the amounts collected if it is picked up, and what is counted so far: ${JSON.stringify(counting)}` : a ? `The agent is adding a new ${ADDING[a.kind].label} and asked for: ${a.asked}. Details so far: ${JSON.stringify(a.data)}` : role === 'admin' && about ? `The admin picked the opportunity ${str(about, 20)}. "The driver", "the donor" or "it" without a name refers to that opportunity.` : context;
+    const { parsed, usage } = !text ? { parsed: { intent: 'photo', items: [], check: {} } } : await reader.read({ role, text, now: now(), context: known, adding, counting });
     return tx(() => {
       say(role, userId, text, { sender: 'user' });
       const typed = Number(one('SELECT last_insert_rowid() id').id);
-      const r = role === 'donor' ? donorChat(userId, parsed) : role === 'driver' ? driverChat(userId, parsed) : adminChat(parsed, about && one('SELECT id FROM opportunities WHERE id=?', about)?.id, text);
+      let ids = [];
+      if (sent.length) {
+        const o = jobOf(userId);
+        need(o, 'You have no job right now, so there is nothing to add a photo to.');
+        need(waitingPhotos(o.id).length + sent.length <= MAX_PHOTOS, `You can send up to ${MAX_PHOTOS} photos for one pickup or delivery.`);
+        ids = sent.map((p) => savePhoto(o, 'waiting', p, o.driver_name));
+      }
+      const r = role === 'donor' ? donorChat(userId, parsed) : role === 'driver' ? driverChat(userId, parsed, ids.length) : adminChat(parsed, about && one('SELECT id FROM opportunities WHERE id=?', about)?.id, text);
       if (r.opp) run('UPDATE messages SET opportunity_id=? WHERE id=?', r.opp, typed);
+      if (r.dropPhotos) for (const id of ids.splice(0)) run('DELETE FROM photos WHERE id=?', id);
+      if (ids.length) run('UPDATE messages SET photos=? WHERE id=?', JSON.stringify(ids), typed);
       say(role, userId, r.text, { opp: r.opp, actions: r.actions });
       const u = usage || reader.estimate(text, r.text);
-      run('INSERT INTO usage (persona,user_id,opportunity_id,pending,mode,model,input_tokens,output_tokens,cost_usd,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      if (text) run('INSERT INTO usage (persona,user_id,opportunity_id,pending,mode,model,input_tokens,output_tokens,cost_usd,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
         role, String(userId), r.opp || null, r.pending ? 1 : 0, u.mode, u.model, u.input, u.output, u.cost, now());
       return { text: r.text };
     });
@@ -1022,7 +1126,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   function driverState(id) {
     const v = one('SELECT id,vehicle_number,driver FROM vehicles WHERE id=?', Number(id));
     const jobs = all('SELECT * FROM opportunities WHERE vehicle_id=? ORDER BY n DESC LIMIT 30', Number(id)).map((o) => ({
-      ...view(o), counted: o.status === 'Requested' ? countOf(o) : null, drops: [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,address,pincode,map_link,contact_name,phone FROM hunger_spots WHERE id=?', s)),
+      ...view(o), counted: o.status === 'Requested' ? countOf(o) : null, waiting_photos: waitingPhotos(o.id).length, drops: [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,address,pincode,map_link,contact_name,phone FROM hunger_spots WHERE id=?', s)),
     }));
     return { me: v, jobs, messages: messagesFor('driver', id) };
   }
@@ -1042,7 +1146,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
 
   function photo(id, who) {
     const p = one('SELECT p.*, o.donor_id, o.vehicle_id FROM photos p JOIN opportunities o ON o.id=p.opportunity_id WHERE p.id=?', id);
-    const allowed = p && (who.admin || who.donor === p.donor_id || (who.driver && Number(who.driver) === p.vehicle_id));
+    const allowed = p && (who.admin || (who.donor === p.donor_id && p.stage !== 'waiting') || (who.driver && Number(who.driver) === p.vehicle_id));
     need(allowed, 'Photo not found.', 404);
     return p;
   }

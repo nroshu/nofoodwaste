@@ -6,7 +6,7 @@ const SAME = /\b(?:same|match(?:es|ed|ing)?|as\s+(?:estimated|expected|listed|re
 const NOT = /\b(?:not|never|don'?t|doesn'?t|didn'?t|isn'?t|wasn'?t|aren'?t|weren'?t|cannot|can'?t)\b/i;
 const MISSING = /\b(?:missing|without|zero|none|nothing|not\s+(?:there|given|available|collected|received|ready|picked)|(?:didn'?t|did\s+not)\s+(?:get|give|receive|collect|pick)|wasn'?t\s+(?:there|given|available)|weren'?t\s+(?:there|given|available))\b/i;
 const FILLER = new Set(`hi hello only just actually it its it's was is are were be been total totally in all got get received receive collect collected collecting picked pick up pickup i i've we we've have has had the a an of some about around approx approximately exactly
- yes yeah no nope ok okay correct corrected right sorry food foods item items quantity amount actual make change to there their weighed weighs weight from donor here now at by this that my please confirm confirmed done with also and as for estimated instead opp add plus remove`.split(/\s+/));
+ yes yeah no nope ok okay correct corrected right sorry food foods item items quantity amount actual make change to there their weighed weighs weight from donor here now at by this that my please confirm confirmed done with also and as for estimated instead opp add plus remove deliver delivered handed over dropped`.split(/\s+/));
 /** The foods on the donor's list that a name can mean: "rice" is "jeera rice", and also "plain rice" if that is there. */
 function meant(foods, name) {
   const same = foods.filter((f) => normName(f.food_item) === normName(name));
@@ -32,7 +32,8 @@ export function readCount(text, { foods, asked = null }, { unitRe, unitOf }) {
   for (const i of known) t = t.replace(new RegExp(`(?<![a-z0-9])${foods[i].food_item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`, 'gi'), `\u00ab${i}\u00bb`);
   const qty = `(\\d+(?:\\.\\d+)?)\\s*(${unitRe})\\b`;
   t = t.replace(/(\d),(?=\d{3}\b)/g, '$1').replace(new RegExp(`\\(?\\b(?:instead\\s+of|rather\\s+than|out\\s+of|against|not|vs\\.?)\\s+(?:the\\s+)?(?:estimated\\s+)?${qty}\\)?`, 'gi'), ' ');
-  const about = asked || new RegExp(qty, 'i').test(t) || /\b(?:estimat\w*|donor|collect\w*|pick\w*|got|received)\b/i.test(text);
+  const same = asked === 'confirm' ? /\b(?:same|match(?:es|ed)?|as\s+estimated)\b/i : SAME; // "that's correct" then means the amounts shown
+  const about = ['amounts', 'confirm'].includes(asked) || new RegExp(qty, 'i').test(t) || /\b(?:estimat\w*|donor|collect\w*|pick\w*|got|received)\b/i.test(text);
   const found = new Map();
   let unsure = false; // an amount that could be for more than one food
   const put = (said, quantity, unit) => {
@@ -65,7 +66,7 @@ export function readCount(text, { foods, asked = null }, { unitRe, unitOf }) {
     const gone = MISSING.test(clause) || /\bno\s+\u00ab/i.test(clause);
     if (gone && named.length) named.forEach((f) => copy(f, 0));
     else if (gone && /\b(?:rest|others?|else)\b/i.test(clause)) rest = 0;
-    else if (about && SAME.test(clause) && !NOT.test(clause)) { if (named.length) named.forEach((f) => copy(f)); else rest = 1; }
+    else if (about && same.test(clause) && !NOT.test(clause)) { if (named.length) named.forEach((f) => copy(f)); else rest = 1; }
   }
   if (rest !== null && !unsure) {
     const left = foods.filter((f) => !found.has(normName(f.food_item)));
