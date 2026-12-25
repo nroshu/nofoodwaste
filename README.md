@@ -105,4 +105,4 @@ Good to know:
 
 ## Tests
 
-`npm test` checks the app on this computer. `npm run test:cloudflare` checks the Cloudflare version in Cloudflare's local runtime, with a throwaway database and a stand-in for Claude.
+`npm test` checks the app on this computer. `npm run test:assignment` runs only the part that checks which driver gets a job, and prints each choice. `npm run test:cloudflare` checks the Cloudflare version in Cloudflare's local runtime, with a throwaway database and a stand-in for Claude.
