@@ -48,6 +48,12 @@ Everything is in `data/food-rescue.db`, including photos. Passwords are stored o
 
 The starting records come from `seed/sample.json`, where the contacts, phone numbers, drivers and vehicles are made up. To use your own, put them in `seed/private.json` in the same shape. Git ignores that file, `.env` and `data/`.
 
+## Reports, for the NGO admin only
+
+The **Reports** tab shows a day, week, month or year in one of three versions: for the NGO team, for donors, and for food safety regulators such as FSSAI. Each version is put together on the server (`src/report.js`), so a donor's report never contains another donor's name or figures. Reports can be downloaded as CSV or printed; the app sends them to nobody.
+
+The food safety version compares itself with Schedule II of the Food Safety and Standards (Recovery and Distribution of Surplus Food) Regulations, 2019. That list was read from a [published copy](https://www.casemine.com/act/in/5f5f11aa9fca195c05cce574), so check it against the official text before relying on it.
+
 ## Logs, for the NGO admin only
 
 The admin's **Logs** tab shows whether the app is healthy, problems that donors and drivers report, and errors, warnings and notices.

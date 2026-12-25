@@ -6,6 +6,7 @@ import { mergeCount, compareCount, UNNAMED } from './count.js';
 import { CHECK, nextCheck, cleanCheck, checkText, badAnswers } from './check.js';
 import { answerQuestion, answerOwnQuestion, namesRecord } from './lookup.js';
 import { createLogs } from './logs.js';
+import { createReports, periodIn } from './report.js';
 import { placePosition, roadKm, validPosition } from './geo.js';
 import { matchSpot, rankPlans, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
@@ -49,6 +50,13 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   }
 
   const logs = createLogs({ one, all, quietRun, bump: () => quietRun("UPDATE meta SET v=v+1 WHERE k='version'"), now, mode: reader.mode, say, sayAdmin, need, str });
+
+  const reports = createReports({ all, clock, now, itemText });
+  function reportFor({ period, date, audience, donor_id } = {}) {
+    const r = reports.report({ period: str(period, 10) || 'week', date: str(date, 10) || undefined, audience: str(audience, 12) || 'team', donor_id: str(donor_id, 10) || null });
+    need(r, 'Choose who the report is for, a daily, weekly, monthly or yearly period, and a date.');
+    return r;
+  }
 
   /** Section 14: what it knows, what it doesn't, and the best options. */
   function raise(kind, { opp = null, subject = null, title, knows, unknown, plan = null, options }) {
@@ -1247,7 +1255,10 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
         return { text: `All conversations so far: ${t.k.toLocaleString('en-IN')} tokens, ${usd(t.c)}. The Costs tab shows each opportunity.`, actions: [{ type: 'tab', tab: 'costs', label: 'Open costs' }] };
       }
       case 'health': return { ...at, text: logs.summary(), actions: [{ type: 'tab', tab: 'logs', label: 'Open logs' }] };
-      case 'summary': return { ...at, text: weeklyText() };
+      case 'summary': {
+        const which = /\bsummary\b/i.test(text) ? null : periodIn(text, clock.date(now()));
+        return { ...at, text: which ? reports.reportText(which) : weeklyText(), actions: [{ type: 'tab', tab: 'reports', label: 'Open reports', ...(which && { report: which }) }] };
+      }
       case 'status': {
         const list = o ? [o] : all("SELECT * FROM opportunities WHERE status<>'Closed' ORDER BY n DESC LIMIT 10");
         return { ...at, text: list.length ? list.map(statusLine).join('\n') : 'There are no open opportunities.' };
@@ -1398,7 +1409,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   return {
     registerDonor, donorSetPassword, tries, addTry, clearTries, allowPractice, login, session, logout, adminPassword, chat, tick, photo, version, donorState, driverState, adminState,
     submitRequest, answerDuplicate, acknowledge, pickup, deliver, saveDonor, setDonorStatus, donorSetupCode, saveSpot, setSpotStatus,
-    saveVehicle, driverSetupCode, driverSetPassword, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText,
+    saveVehicle, driverSetupCode, driverSetPassword, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText, reportFor,
     sendWeekly: () => sayAdmin(weeklyText()),
     shareLocation, stopLocation, safeTick, record: logs.record, signInProblem, logsView: logs.view, markChecked: logs.markChecked,
     report: (role, me, b) => tx(() => { const { ref, opp } = logs.report(role, me, b); say(role, me, `Your problem is with the NGO admin as ${ref}. The answer will appear here.`, { opp }); return { ref }; }),

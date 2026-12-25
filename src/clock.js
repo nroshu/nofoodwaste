@@ -9,6 +9,7 @@ export function createClock(timeZone = 'Asia/Kolkata') {
   const fromLocal = (asUtc) => asUtc - offset(asUtc - offset(asUtc));
   const iso = (ms) => new Date(ms + offset(ms)).toISOString();
   return {
+    timeZone,
     fmt: (ms) => (ms ? shown.format(ms) : 'not set'),
     /** 2026-12-24T14:30 */
     isoLocal: (ms) => iso(ms).slice(0, 16),

@@ -1,4 +1,5 @@
 import { h, api, start, form, field, select, dialog, requestForm, tag, facts, fmt, usd, itemText, photoRow, safeLink, whereabouts } from './common.js';
+import { reportsTab, askReport } from './reports.js';
 
 let tab = 'approvals';
 const waiting = (x) => ['Requested', 'Pending', 'In-Progress'].includes(x.status);
@@ -50,13 +51,15 @@ const LEVELS = [['', 'Errors, warnings and notices'], ['Error', 'Errors: somethi
 const resolve = (i, act) => { const d = dialog(`Resolve ${i.ref}`, facts([['From', i.who], ['About', i.opportunity_id], ['Problem', h('span', { class: 'pre' }, i.text)]]),
   form([h('label', {}, 'Your answer, which they will see in their chat', h('textarea', { name: 'note', required: true, maxLength: 500, rows: 3 }))], 'Send and mark resolved', async (f) => { await act('issue-resolve', { id: i.id, note: f.note }); d.close(); })); };
 const logDetail = (l) => dialog(`${l.level} ${l.ref}`, facts([['What happened', l.message], ['Who', l.who], ['Doing', l.action], ['Where', l.source], ['Times', String(l.n)], ['First', fmt(l.first_at)], ['Last', fmt(l.last_at)]]), l.detail && h('div', {}, h('h3', {}, 'Technical details'), h('pre', { class: 'trace' }, l.detail)));
-function saveLogs() {
+function saveCsv(name, rows) {
   const cell = (v) => `"${String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`; // a leading = could run as a formula in a spreadsheet
-  const time = (t) => (t ? new Date(t).toISOString() : '');
-  const rows = [['Reference', 'Kind', 'Last time', 'Times', 'Who', 'Doing', 'What happened', 'Details'], ...logs.issues.map((i) => [i.ref, `Problem, ${i.status}`, time(i.created_at), 1, i.who, i.opportunity_id, i.text, i.note]), ...logs.logs.map((l) => [l.ref, l.level, time(l.last_at), l.n, l.who, l.action, l.message, l.detail])];
   const url = URL.createObjectURL(new Blob(['\ufeff', rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-  h('a', { href: url, download: 'annsetu-logs.csv' }).click();
+  h('a', { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+function saveLogs() {
+  const time = (t) => (t ? new Date(t).toISOString() : '');
+  saveCsv('annsetu-logs.csv', [['Reference', 'Kind', 'Last time', 'Times', 'Who', 'Doing', 'What happened', 'Details'], ...logs.issues.map((i) => [i.ref, `Problem, ${i.status}`, time(i.created_at), 1, i.who, i.opportunity_id, i.text, i.note]), ...logs.logs.map((l) => [l.ref, l.level, time(l.last_at), l.n, l.who, l.action, l.message, l.detail])]);
 }
 function drawLogs(t) {
   const shown = logs.logs.filter((l) => !level || l.level === level);
@@ -76,6 +79,7 @@ async function loadLogs(t) {
 }
 
 const views = {
+  reports: (s) => reportsTab({ saveCsv, donors: s.donors }),
   logs(s, t) {
     logBox = h('div', { class: 'main' }, h('p', { class: 'soft' }, 'Loading the logs.'));
     if (logs) drawLogs(t);
@@ -125,7 +129,7 @@ const views = {
   },
   account: (s, t) => [h('section', { class: 'card' }, h('h3', {}, 'Change password'), form([h('div', { class: 'fields' }, field('Current password', 'current', { type: 'password', required: true, autocomplete: 'current-password' }), field('New password, at least 10 characters', 'password', { type: 'password', required: true, minLength: 10, autocomplete: 'new-password' }))], 'Change password', (f) => t.act('password', f)))],
 };
-const TABS = [['approvals', 'Approvals'], ['opportunities', 'Opportunities'], ['donors', 'Donors'], ['spots', 'Hunger spots'], ['vehicles', 'Vehicles and drivers'], ['distances', 'Distances'], ['costs', 'Costs'], ['logs', 'Logs'], ['account', 'Account']];
+const TABS = [['approvals', 'Approvals'], ['opportunities', 'Opportunities'], ['reports', 'Reports'], ['donors', 'Donors'], ['spots', 'Hunger spots'], ['vehicles', 'Vehicles and drivers'], ['distances', 'Distances'], ['costs', 'Costs'], ['logs', 'Logs'], ['account', 'Account']];
 
 start({
   role: 'admin', title: 'NGO admin', watches: () => ['opportunities', 'vehicles'].includes(tab), userLabel: 'Username', who: () => 'Signed in as admin',
@@ -134,14 +138,14 @@ start({
     const alerts = s.alerts.open_problems + s.alerts.new_errors;
     const x = s.totals;
     const stat = (label, big, sub) => h('div', {}, h('span', { class: 'soft' }, label), h('strong', {}, big), h('span', { class: 'soft' }, sub));
-    main.replaceChildren(...(s.default_password ? [h('p', { class: 'note' }, 'You are using the starting password. Change it on the Account tab before anyone else can reach this page.')] : []),
-      h('div', { class: 'stats' }, stat('Food rescued', `${x.confirmed_kg} kg`, `${x.estimated_kg} kg estimated`), stat('People fed', String(x.confirmed_people), `${x.estimated_people} estimated`), stat('Closed without proof', String(x.without_proof), 'Not in the confirmed totals'), stat('Escalated to you', String(x.escalated), 'All time')),
+    main.replaceChildren(...[...(s.default_password ? [h('p', { class: 'note' }, 'You are using the starting password. Change it on the Account tab before anyone else can reach this page.')] : []),
+      tab !== 'reports' && h('div', { class: 'stats' }, stat('Food rescued', `${x.confirmed_kg} kg`, `${x.estimated_kg} kg estimated`), stat('People fed', String(x.confirmed_people), `${x.estimated_people} estimated`), stat('Closed without proof', String(x.without_proof), 'Not in the confirmed totals'), stat('Escalated to you', String(x.escalated), 'All time')),
       h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([id, label]) => h('button', { role: 'tab', 'aria-selected': String(id === tab), onclick: () => { tab = id; t.redraw(); } }, id === 'approvals' && count ? `${label} (${count})` : id === 'logs' && alerts ? `${label} (${alerts})` : label))),
-      ...views[tab](s, t));
+      ...views[tab](s, t)].filter(Boolean));
   },
   onAction(a, s, t) {
     if (a.type === 'approval') { tab = 'approvals'; t.redraw(); }
-    if (a.type === 'tab') { tab = a.tab; t.redraw(); }
+    if (a.type === 'tab') { tab = a.tab; if (a.report) askReport(a.report); t.redraw(); }
     if (a.type === 'opportunity') { const o = s.opportunities.find((x) => x.id === a.id); if (o) review(o, t); }
     if (a.type === 'say') {
       const latest = s.messages.flatMap((m) => m.actions).filter((x) => x.type === 'say').at(-1);

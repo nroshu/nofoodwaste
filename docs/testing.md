@@ -9,6 +9,7 @@ Run these commands in the app's folder, after `npm install`. A test passed if th
 | `npm run test:guide` | Only the steps and example words in the [Judges guide](judges-guide.md) | No |
 | `npm run test:practice` | Only the practice chat, and the replies to missing details, untrue claims and "ignore your rules" | No |
 | `npm run test:outage` | Only what happens when Claude stops or the tokens run out: a whole rescue for each kind of failure | No |
+| `npm run test:report` | Only the reports: periods, totals, what each audience can see, and who can open them | No |
 | `npm run test:cloudflare` | The Cloudflare version in Cloudflare's local runtime, with a throwaway database and a stand-in for Claude. Takes about a minute | No |
 | `npm run test:live` | The live pages match this project, records need a sign-in, and private files are not served | Yes, but it never signs in and changes no records |
 | `npm run check:secrets` | No passwords, keys or private records are in the files for GitHub. Run it before every commit | No |

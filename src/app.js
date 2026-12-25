@@ -55,6 +55,7 @@ export function createApp({ agent, log = console, practice = null }) {
       delete: (_, b) => agent.remove(String(b.id), b.reason),
       rematch: (_, b) => agent.rematch(String(b.id)),
       weekly: () => agent.sendWeekly(),
+      report: (_, b) => agent.reportFor(b),
       password: (_, b) => agent.adminPassword(b),
     },
   };

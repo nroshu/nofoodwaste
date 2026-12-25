@@ -14,6 +14,7 @@ AnnSetu is an agent that moves surplus food from donors to people who need it, a
 - **Records by chat:** the NGO admin can add and look up records.
 - **Token usage:** each rescue shows the tokens used by each role.
 - **Logs and problem reports:** the NGO admin sees errors and answers reported problems.
+- **Reports:** the NGO admin can show the results by day, week, month or year, for the team, donors or food safety regulators.
 - **Separate sign-ins:** donors and drivers see only their own requests and jobs.
 
 ## Quick try, no sign-in
@@ -65,6 +66,7 @@ Try these in any order. Change “11 pm” to a time at least 5 hours from now.
 | Live location | Driver | During a job, choose **Share my live location** | Distance, times and a map link on the donor and admin pages |
 | Voice to text | Any | Choose **Speak** and say “twenty five kg rice” | “25 kg rice” in the message box, not sent |
 | Reporting a problem | Donor or driver | Choose **Report a problem** | It appears on the admin’s **Logs** tab. Choose **Resolve** to answer it |
+| Reports | NGO admin | Open **Reports** and change **Report for** and the period | The totals change with the period. The donor version names no other donor. The food safety version lists every collection |
 
 For a second job, say “20 kg roti and 6 kg curry, ready now, safe until 11 pm” as the donor. The same food within 2 hours is questioned as a duplicate. The agent may choose another driver, who needs their own setup code.
 

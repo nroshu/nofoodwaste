@@ -16,6 +16,7 @@ AnnSetu moves surplus food from donors to people who need it. An agent arranges 
 - **Records by chat:** the NGO admin can add and look up donors, hunger spots, drivers and opportunities.
 - **Token usage:** each rescue shows the tokens used by the donor, driver and NGO admin.
 - **Logs and problem reports:** the NGO admin sees errors, and answers problems that donors and drivers report.
+- **Reports:** daily, weekly, monthly and yearly reports for the NGO team, donors and food safety regulators.
 - **Separate sign-ins:** donors and drivers see only their own requests and jobs.
 
 The app is at [nofoodwaste.nfwcomp.workers.dev](https://nofoodwaste.nfwcomp.workers.dev). It has one page for each kind of user, and every page has a chat with the agent.
@@ -103,6 +104,7 @@ If the agent says “please hold”, wait. The NGO admin is making a decision ab
 | --- | --- |
 | Approvals | Decide what the agent could not decide, and approve new donors and hunger spots |
 | Opportunities | See every rescue, its vehicle, times and token usage. Open one to close it, or to change or delete it before it is closed |
+| Reports | See and share what was achieved in a day, week, month or year |
 | Donors | Add, edit, approve or suspend donors, and make setup codes |
 | Hunger spots | Add, edit, check and approve the places that receive food |
 | Vehicles and drivers | Add and edit drivers, make setup codes, and see shared live locations |
@@ -114,6 +116,23 @@ If the agent says “please hold”, wait. The NGO admin is making a decision ab
 ### Decide
 
 Each decision shows what the agent knows, what it does not know, and the options. Where the food’s safety, amount or destination is in question, it waits until you choose.
+
+### Make a report
+
+1. Open the **Reports** tab and choose who the report is for.
+2. Choose **Daily**, **Weekly**, **Monthly** or **Yearly**. Use **Previous**, **Next** or the date to move to another period. Weeks start on Monday.
+3. Choose **Download for Excel**, or **Print or save as PDF**, and share the file yourself. The agent does not send reports to anyone.
+
+| Report for | What it shows |
+| --- | --- |
+| NGO team | Food delivered, people fed and deliveries, compared with the period before, with a breakdown by donor, hunger spot, driver and kind of food |
+| Donors | The same results for one donor, with each of their rescues. No other donor is named. **All donors together, no names** makes a version for everyone |
+| Food safety regulators, such as FSSAI | Every collection, including food that was stopped: the food check, the times, where it went, and what a person decided |
+
+- A rescue counts on the day its food was delivered. The people fed are added when you close it.
+- Anything closed without proof is left out of the NGO team and donor reports. The food safety report still lists it.
+- The food safety report is not an official FSSAI form. It shows which records on FSSAI’s Schedule II list the app keeps. It does not keep batch numbers, the food’s temperature or your NGO’s address.
+- You can also ask the agent, for example “report for last month”.
 
 ### Close an opportunity
 
