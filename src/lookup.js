@@ -314,9 +314,9 @@ export const namesRecord = (text, data) => { const r = findNamed(text, data, nul
 // ---------- a donor's or driver's questions about their own opportunities ----------
 const OWN_FIELDS = { id: 'ID', status: 'Status', food: 'Food' };
 const OWN_TIMES = { created_at: 'Requested', ready_by: 'Ready by', safe_until: 'Safe until', pickup_eta: 'Pickup expected', pickedup_at: 'Picked up', delivered_at: 'Delivered', closed_at: 'Closed', people_fed: 'People fed' };
-/** Only what each person's own page already shows them. */
+/** What each person may see of their own opportunities. */
 export const OWN = {
-  donor: { one: 'request', many: 'requests', brief: ['status', 'food', 'spot', 'created_at'], fields: { ...OWN_FIELDS, spot: 'Hunger spot', driver: 'Driver', vehicle_number: 'Vehicle', pickup_location: 'Pickup location', ...OWN_TIMES } },
+  donor: { one: 'request', many: 'requests', brief: ['status', 'food', 'spot', 'created_at'], fields: { ...OWN_FIELDS, spot: 'Hunger spot', driver: 'Driver', driver_phone: 'Driver phone', vehicle_number: 'Vehicle', pickup_location: 'Pickup location', ...OWN_TIMES } },
   driver: {
     one: 'job', many: 'jobs', brief: ['status', 'food', 'donor', 'spot', 'delivered_at'],
     fields: { ...OWN_FIELDS, donor: 'Donor', pickup_location: 'Pickup location', pickup_map: 'Pickup map', spot: 'Hunger spot', drop_address: 'Delivery address', spot_map: 'Delivery map', spot_contact: 'Hunger spot contact', spot_phone: 'Hunger spot phone', ...OWN_TIMES },
@@ -329,11 +329,12 @@ const PAST = /\b(?:past|previous(?:ly)?|completed|finished|earlier|older?|histor
 
 /** Returns null unless the message asks about the sender's opportunities. "detailed": it also gives food with a time, so it is a request, not a question. */
 export function readOwnQuestion(text, { role, now, clock, detailed = false, hasFood = false }) {
-  if (detailed || /^\s*(?:how\s+(?:do|can|should|to)\b|(?:can|could|will|would|please)\b.*\b(?:pick|collect|take)\b)/i.test(text)) return null;
+  const reach = role === 'donor' && !hasFood && /\b(?:driver|vehicle|van|truck)\b/i.test(text) && /\b(?:contact|call|reach|phone|mobile|ring)\b/i.test(text); // "how do I contact the driver"
+  if (detailed || (!reach && /^\s*(?:how\s+(?:do|can|should|to)\b|(?:can|could|will|would|please)\b.*\b(?:pick|collect|take)\b)/i.test(text))) return null;
   const strong = /^\s*(?:please\s+|and\s+|so\s+)?(?:which|what|who|whose|whom|when|where|how\s+(?:many|much)|did|was|were|show|list|find|give\s+me|tell\s+me|display|search)\b/i.test(text);
   const opp = /\bOPP[-\s]?\d+\b/i.test(text);
   // Without a question word it must be a list ("closed requests") or name a detail ("phone of the hunger spot"): "my pickup is done" is news, not a question.
-  const asks = strong || (!hasFood && (/\?\s*$/.test(text) || /^\s*(?:status of\s+)?OPP[-\s]?\d+\s*[?.]*$/i.test(text) || (new RegExp(`\\b${PLURAL}\\b`, 'i').test(text) && !/^\s*(?:we|i|there)\b/i.test(text))
+  const asks = strong || reach || (!hasFood && (/\?\s*$/.test(text) || /^\s*(?:status of\s+)?OPP[-\s]?\d+\s*[?.]*$/i.test(text) || (new RegExp(`\\b${PLURAL}\\b`, 'i').test(text) && !/^\s*(?:we|i|there)\b/i.test(text))
     || new RegExp(`\\b(?:past|previous|earlier|old|current|recent|last|latest)\\s+(?:food\\s+)?${THINGS}\\b|\\bhistory\\b`, 'i').test(text) || /^\s*(?:the\s+)?(?:phone|contact|address|map|details?|name|vehicle|driver|hunger\s?spot|location)\b[^?]*\b(?:of|for|number|details?|person)\b/i.test(text)));
   if (!asks && !(role === 'donor' && opp && !hasFood)) return null;
 
@@ -372,13 +373,17 @@ export function readOwnQuestion(text, { role, now, clock, detailed = false, hasF
     if (both) add('spot_contact');
     add('spot_phone');
   }
+  if (role === 'donor' && (reach || (q.fields.some((f) => ['phone', 'contact_name'].includes(f)) && !has(/\bhunger|\bspot\b/i)))) { // the donor's contact is the driver
+    drop('phone', 'contact_name');
+    add('driver', 'driver_phone', 'vehicle_number');
+  }
   if (has(/\bwhen\b/i)) {
     if (has(/\b(?:arriv|com(?:e|ing)|reach|pick|collect)/i)) add('pickup_eta', 'pickedup_at');
     if (has(/\bdeliver/i)) add('delivered_at', 'safe_until');
   }
   if (has(/\bvehicle\b/i) && role === 'donor') add('vehicle_number', 'driver');
   if (has(/\bdriver\b/i) && role === 'donor') add('driver');
-  if (has(/\bwho\b.*\b(?:pick|collect|com(?:e|ing)|deliver)/i) && role === 'donor') add('driver', 'vehicle_number');
+  if (has(/\bwho\b.*\b(?:pick|collect|com(?:e|ing)|deliver)/i) && role === 'donor') add('driver', 'driver_phone', 'vehicle_number');
   if (has(/\b(?:which|what)\s+(?:hunger\s?)?spot\b|\bwho\s+(?:got|received|ate)\b/i)) add('spot');
   if (has(/\b(?:which|what|who)\b.*\bdonor\b/i) && role === 'driver') add('donor');
   if (has(/\bwhat\s+(?:food|did|do|have|should)\b|\bhow much\b/i)) add('food');
@@ -447,7 +452,7 @@ export function answerOwnQuestion(q, { role, rows: mine, clock }) {
   fields = fields.filter((f) => T.fields[f] && !(rows.length > 1 && f === 'id'));
   const label = (f) => (TABLES.opportunities.fields[f] || TABLES.donors.fields[f] || TABLES.hunger_spots.fields[f] || TABLES.vehicles.fields[f] || f).toLowerCase();
   const tail = unknown.length ? `\nYour ${T.many} don't show: ${unknown.map(label).join(', ')}.` : '';
-  const none = { spot: 'Not decided yet', driver: 'Not assigned yet', vehicle_number: 'Not assigned yet', delivered_at: 'Not yet', pickedup_at: 'Not yet', closed_at: 'Not yet', people_fed: 'Not confirmed yet' };
+  const none = { spot: 'Not decided yet', driver: 'Not assigned yet', vehicle_number: 'Not assigned yet', driver_phone: 'Not on record', delivered_at: 'Not yet', pickedup_at: 'Not yet', closed_at: 'Not yet', people_fed: 'Not confirmed yet' };
   const show = (f, v) => (v === null || v === undefined || v === '' ? none[f] || 'Not given' : DATES.includes(f) ? clock.fmt(v) : typeof v === 'number' ? v.toLocaleString('en-IN') : v);
   if (rows.length === 1) {
     const r = rows[0], done = Boolean(r.delivered_at || r.closed_at);

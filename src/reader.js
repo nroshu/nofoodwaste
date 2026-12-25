@@ -174,9 +174,10 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
   if (reason) out.reason = reason[1].trim();
 
   if (role !== 'admin') {
-    if (has(/^\s*what (?:can|do) you do\b/i) || (!out.items.length && has(/^\s*how\s+(?:do|can|should)\s+(?:i|we)\b/i))) return { ...out, intent: 'help' };
+    if (has(/^\s*what (?:can|do) you do\b/i)) return { ...out, intent: 'help' };
     const own = readOwnQuestion(t, { role, now, clock, hasFood: out.items.length > 0, detailed: Boolean(out.items.length && (out.ready_by || out.safe_until)) || (role === 'donor' && Boolean(out.ready_by || out.safe_until)) });
     if (own) return { ...EMPTY, items: [], intent: 'query', query: own, opportunity_id: out.opportunity_id };
+    if (!out.items.length && has(/^\s*how\s+(?:do|can|should)\s+(?:i|we)\b/i)) return { ...out, intent: 'help' };
   }
 
   const greeting = /^(hi|hello|hey|namaste|help|good\s+(morning|afternoon|evening))\b/i;

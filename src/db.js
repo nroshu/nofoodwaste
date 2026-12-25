@@ -90,6 +90,18 @@ export function initDb(db, { records, adminPassword }) {
       db.prepare("UPDATE meta SET v=v+1 WHERE k='version'").run();
       db.prepare("INSERT INTO meta VALUES ('created_by','1')").run();
     }
+    // Made-up names, once, for the drivers still called "Sample Driver 1" and so on. Any other name is kept.
+    if (!db.prepare("SELECT 1 FROM meta WHERE k='driver_names'").get()) {
+      const NAMES = ['Kavitha Rao', 'Prakash Naidu', 'Joseph Mathew', 'Lakshmi Devi', 'Harish Verma', 'Meena Joshi', 'Arjun Patil', 'Sanjay Kulkarni'];
+      for (const v of db.prepare("SELECT id,driver FROM vehicles WHERE driver GLOB 'Sample Driver [0-9]*'").all()) {
+        const name = NAMES[(parseInt(v.driver.slice(14), 10) - 1 + NAMES.length) % NAMES.length];
+        db.prepare('UPDATE vehicles SET driver=? WHERE id=?').run(name, v.id);
+        db.prepare('UPDATE opportunities SET driver_name=? WHERE driver_name=?').run(name, v.driver);
+        db.prepare('UPDATE opportunities SET delivered_by=? WHERE delivered_by=?').run(name, v.driver);
+      }
+      db.prepare("UPDATE meta SET v=v+1 WHERE k='version'").run();
+      db.prepare("INSERT INTO meta VALUES ('driver_names','1')").run();
+    }
   });
 }
 

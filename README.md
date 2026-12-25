@@ -18,7 +18,7 @@ Donors DN1 to DN5 are starting records without passwords. On the admin page, ope
 
 You can ask the agent on the admin page about any record: "phone of DN4", "which drivers are free", "hunger spots in Kukatpally for more than 50 people", "opportunities delivered today", "distance from DN1 to HSP3". The answer shows the conditions it used. It only reads, and it never shows passwords.
 
-Donors and drivers can ask about their own opportunities, current and past: "who is collecting my food", "my past requests", "where do I deliver", "what did I deliver yesterday". Their questions are only ever run on their own records.
+Donors and drivers can ask about their own opportunities, current and past: "who is collecting my food" (with the driver's phone number), "my past requests", "where do I deliver", "what did I deliver yesterday". Their questions are only ever run on their own records.
 
 You can also add donors, hunger spots and drivers by chatting with the agent on the admin page. Say "add a donor", "add a hunger spot" or "add a driver". It asks for what it needs, shows a summary, and saves only after you confirm. New donors and hunger spots still need your approval. The tables show who added each record: the agent, by chat, or the admin. Starting records and donors who registered themselves count as admin.
 

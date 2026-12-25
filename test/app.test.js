@@ -198,7 +198,9 @@ test('donors and drivers can ask about their own current and past opportunities 
   await has(d3, 'what did I donate yesterday?', /^OPP0001\nFood: 30 kg Biryani$/);
   await has(d3, 'was my food delivered?', /^OPP0003\nStatus: Requested\nDelivered: Not yet/);
   await has(d3, 'requests not delivered yet', /^OPP0003/);
-  await has(d3, 'phone number of the driver', /don't show: phone/);
+  const phone = (await w.admin('state')).vehicles.find((x) => x.vehicle_number === mine.vehicle_number).phone;
+  for (const q of ['phone number of the driver', 'contact details of the vehicle assigned', 'how do I contact the driver?', 'who is collecting my food?']) await has(d3, q, new RegExp(`^OPP0003\\n[^]*Driver phone: ${phone}`));
+  await has(d3, 'phone number of the hunger spot', /don't show: phone/);
 
   const v3 = await w.driverOf(mine);
   await has(v3, 'where do I deliver?', /^OPP0003\nHunger spot: .*\nDelivery address: /);
@@ -213,6 +215,17 @@ test('donors and drivers can ask about their own current and past opportunities 
     const t = await ask(who, q);
     for (const secret of ['Noodles', 'Shilpakala', 'OPP0002', theirs.vehicle_number, 'DN5', 'Kukatpally']) assert.ok(!t.includes(secret), `${q} -> ${t}`);
   }
+  // Only drivers who served this donor: the first vehicle collected both OPP0001 (theirs) and OPP0002 (not theirs).
+  assert.equal(theirs.vehicle_number, first.vehicle_number);
+  assert.match(await ask(d3, 'driver phone for OPP0002'), /^I can't find that/);
+  const others = (await w.admin('state')).vehicles.filter((x) => ![first.vehicle_number, mine.vehicle_number].includes(x.vehicle_number));
+  assert.equal(others.length, 3);
+  for (const x of others) for (const q of [`phone of ${x.driver}`, `phone number of the driver of ${x.vehicle_number}`]) assert.match(await ask(d3, q), /^I can't find that/, q);
+  assert.match(await ask(d3, 'phone numbers of all drivers'), /only look up your own/);
+  // A new driver on the same vehicle did not collect this donor's food, so their number stays private.
+  const car = (await w.admin('state')).vehicles.find((x) => x.vehicle_number === mine.vehicle_number);
+  await w.admin('vehicle-save', { ...car, driver: 'New Person', phone: '98000 77777', available: true });
+  assert.doesNotMatch(await has(d3, 'phone number of the driver', /Driver phone: Not on record/), /77777/);
   const intent = (role, text) => readWithPatterns({ role, text, now: NOON }).intent;
   for (const [r, t, i] of [['donor', '20 kg rice, ready by 3 pm, safe until 8 pm', 'request'], ['donor', 'can you pick up 20 kg rice?', 'request'], ['donor', 'we have surplus food', 'request'], ['donor', 'how do I donate food?', 'help'], ['donor', 'yes', 'yes'], ['donor', 'status', 'status'],
     ['driver', 'my pickup is done', 'pickup'], ['driver', 'completed pickup', 'pickup'], ['driver', 'picked up 26 kg dal', 'pickup'], ['driver', 'delivered', 'deliver'], ['driver', 'OPP0001 delivered', 'deliver'], ['driver', 'ok, on my way', 'ack'], ['driver', 'status', 'status']]) assert.equal(intent(r, t), i, t);
@@ -484,6 +497,21 @@ test('records show whether the agent or the admin added them', async () => {
   initDb(w.db, { records: loadSeed('sample'), adminPassword: 'test-admin-1' });
   assert.deepEqual(await by(), want);
   w.close();
+});
+
+test('sample drivers get made-up names once, and real names are kept', () => {
+  const db = nodeDb(':memory:');
+  const opts = { records: loadSeed('sample'), adminPassword: 'test-admin-1' };
+  const names = () => db.prepare('SELECT driver FROM vehicles ORDER BY id').all().map((v) => v.driver);
+  initDb(db, opts);
+  const first = names();
+  assert.equal(new Set(first).size, 5);
+  assert.ok(first.every((n) => !/Sample/.test(n)));
+  db.exec("UPDATE vehicles SET driver='Sample Driver 2', pass_hash='kept' WHERE id=2; UPDATE vehicles SET driver='Real Person' WHERE id=3; INSERT INTO opportunities (id,donor_id,vehicle_id,driver_name,delivered_by) VALUES ('OPP0001','DN1',2,'Sample Driver 2','Sample Driver 2'); DELETE FROM meta WHERE k='driver_names'");
+  initDb(db, opts);
+  assert.deepEqual(names(), [first[0], first[1], 'Real Person', first[3], first[4]]);
+  assert.deepEqual({ ...db.prepare('SELECT driver_name,delivered_by FROM opportunities').get() }, { driver_name: first[1], delivered_by: first[1] });
+  assert.equal(db.prepare('SELECT pass_hash FROM vehicles WHERE id=2').get().pass_hash, 'kept', 'the driver can still sign in');
 });
 
 test('hunger spot: ratio of 3 or more waits for the admin, who can split it', async () => {

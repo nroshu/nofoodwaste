@@ -655,7 +655,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
 
   // ---------- chat ----------
   const HELP = {
-    donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "my past requests" or "how much did I donate this month".',
+    donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "driver\'s phone number", "my past requests" or "how much did I donate this month".',
     driver: 'I can show your current job, record that you accept it, and take the pickup and delivery details with photos. You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday".',
     admin: 'I can answer questions about the records, add donors, hunger spots and drivers, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "phone of DN4", "which drivers are free", "add a hunger spot", "add a driver", "what is pending" or "status OPP0001".',
   };
@@ -736,6 +736,11 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     };
   }
 
+  /** The driver a donor may contact. If the vehicle has a new driver since, that person's number is not theirs to see. */
+  function donorsDriver(o) {
+    const v = o.vehicle_id ? one('SELECT vehicle_number,driver,phone FROM vehicles WHERE id=?', o.vehicle_id) : null;
+    return { driver: o.driver_name, vehicle_number: v?.vehicle_number, driver_phone: v && v.driver === o.driver_name ? v.phone : null };
+  }
   /** A donor's requests or a driver's jobs, and nobody else's. */
   function ownRecords(role, userId) {
     const mine = role === 'donor' ? all('SELECT * FROM opportunities WHERE donor_id=? ORDER BY n DESC', userId) : all('SELECT * FROM opportunities WHERE vehicle_id=? ORDER BY n DESC', Number(userId));
@@ -746,7 +751,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       return {
         id: o.id, status: o.status, food: itemText(items), kg: totalKg(items), spot: o.spot_name, spots: drops.map((s) => s.name), pickup_location: o.pickup_location,
         created_at: o.created_at, ready_by: o.food_ready_by, safe_until: o.safe_until, pickup_eta: o.pickup_eta, pickedup_at: o.pickedup_at, delivered_at: o.delivered_at, closed_at: o.closed_at, people_fed: o.people_fed_confirmed,
-        ...(role === 'donor' ? { driver: o.driver_name, vehicle_number: o.vehicle_id ? one('SELECT vehicle_number n FROM vehicles WHERE id=?', o.vehicle_id)?.n : null }
+        ...(role === 'donor' ? donorsDriver(o)
           : { donor: o.donor_name, pickup_map: o.pickup_map, drop_address: each((s) => `${s.address} ${s.pincode}`), spot_map: each((s) => s.map_link), spot_contact: each((s) => s.contact_name), spot_phone: each((s) => s.phone) }),
       };
     });
