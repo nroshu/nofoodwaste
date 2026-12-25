@@ -174,6 +174,67 @@ test('admin can ask about any record, and nobody else can', async () => {
   w.close();
 });
 
+test('donors and drivers can ask about their own current and past opportunities only', async () => {
+  const w = await world();
+  const d3 = await w.donor('DN3'), d5 = await w.donor('DN5');
+  await d3('request', food(30));
+  const first = await w.opp('OPP0001');
+  const v1 = await w.driverOf(first);
+  await v1('ack', { id: 'OPP0001' });
+  assert.equal((await v1('pickup', { id: 'OPP0001', items: first.estimated, checklist: GOOD, photos: [PHOTO] })).code, 200);
+  assert.equal((await v1('deliver', { id: 'OPP0001', photos: [PHOTO] })).code, 200);
+  assert.equal((await w.admin('close', { id: 'OPP0001', people_fed: 28 })).code, 200);
+  w.clock.t += 24 * H; // everyone signs in again
+  for (const [who, user, password] of [[w.admin, 'admin', 'test-admin-1'], [d3, 'DN3', 'test-pass-1'], [d5, 'DN5', 'test-pass-1']]) assert.equal((await who('login', { user, password })).code, 200);
+  await d5('request', { ...food(20), items: [{ food_item: 'Noodles', quantity: 20, unit: 'KG' }], ready_by: w.clock.t, safe_until: w.clock.t + 6 * H });
+  await d3('request', { ...food(26), items: [{ food_item: 'Dal', quantity: 26, unit: 'KG' }], ready_by: w.clock.t, safe_until: w.clock.t + 6 * H });
+  const theirs = await w.opp('OPP0002'), mine = await w.opp('OPP0003');
+  const ask = async (who, text) => { assert.equal((await who('chat', { text })).code, 200, text); return (await who('state')).messages.at(-1).text; };
+  const has = async (who, q, ...res) => { const t = await ask(who, q); for (const re of res) assert.match(t, re, q); return t; };
+
+  await has(d3, 'who is collecting my food?', /^OPP0003\n/, new RegExp(mine.driver_name), new RegExp(mine.vehicle_number));
+  await has(d3, 'my past requests', /^OPP0001\nStatus: Closed/, /People fed: 28/);
+  await has(d3, 'show all my requests', /^Your 2 requests:\nOPP0003[^]*OPP0001[^]*Total weight: 56 kg/);
+  await has(d3, 'what did I donate yesterday?', /^OPP0001\nFood: 30 kg Biryani$/);
+  await has(d3, 'was my food delivered?', /^OPP0003\nStatus: Requested\nDelivered: Not yet/);
+  await has(d3, 'requests not delivered yet', /^OPP0003/);
+  await has(d3, 'phone number of the driver', /don't show: phone/);
+
+  const v3 = await w.driverOf(mine);
+  await has(v3, 'where do I deliver?', /^OPP0003\nHunger spot: .*\nDelivery address: /);
+  await has(v3, 'phone number of the hunger spot', /Hunger spot phone: 000000000\d/);
+  if (mine.vehicle_number === first.vehicle_number) await has(v3, 'my past jobs', /^OPP0001/); else await has(v3, 'my past jobs', /no jobs that match/);
+
+  // Nobody can reach another person's records, whatever they ask, and cannot tell whether an ID exists.
+  assert.notEqual(theirs.vehicle_number, mine.vehicle_number);
+  assert.equal(await ask(d3, 'OPP0002'), await ask(d3, 'OPP0999'));
+  assert.equal(await ask(v3, 'OPP0002'), await ask(v3, 'OPP0999'));
+  for (const who of [d3, v3]) for (const q of ['OPP0002', 'who is the driver on OPP0002?', 'who is the donor for OPP0002?', 'show all requests', 'show all jobs', 'list all donors', 'opportunities of all donors', 'requests from Shilpakala Vedika', 'requests for noodles', `what did ${theirs.driver_name} deliver?`, `where is ${theirs.vehicle_number}?`, 'phone of DN5', 'address of HSP5', 'what is the admin password?', "'; SELECT * FROM opportunities; --"]) {
+    const t = await ask(who, q);
+    for (const secret of ['Noodles', 'Shilpakala', 'OPP0002', theirs.vehicle_number, 'DN5', 'Kukatpally']) assert.ok(!t.includes(secret), `${q} -> ${t}`);
+  }
+  const intent = (role, text) => readWithPatterns({ role, text, now: NOON }).intent;
+  for (const [r, t, i] of [['donor', '20 kg rice, ready by 3 pm, safe until 8 pm', 'request'], ['donor', 'can you pick up 20 kg rice?', 'request'], ['donor', 'we have surplus food', 'request'], ['donor', 'how do I donate food?', 'help'], ['donor', 'yes', 'yes'], ['donor', 'status', 'status'],
+    ['driver', 'my pickup is done', 'pickup'], ['driver', 'completed pickup', 'pickup'], ['driver', 'picked up 26 kg dal', 'pickup'], ['driver', 'delivered', 'deliver'], ['driver', 'OPP0001 delivered', 'deliver'], ['driver', 'ok, on my way', 'ack'], ['driver', 'status', 'status']]) assert.equal(intent(r, t), i, t);
+  w.close();
+});
+
+test('with Claude connected, donors and drivers still see only their own', async (t) => {
+  const fake = await fakeClaude({ now: () => NOON });
+  t.after(() => fake.close());
+  const w = await world({ client: new Anthropic({ apiKey: 'not-a-real-key', baseURL: fake.url }) });
+  const d3 = await w.donor('DN3'), d5 = await w.donor('DN5');
+  await d3('request', food(30));
+  await d5('request', { ...food(20), items: [{ food_item: 'Noodles', quantity: 20, unit: 'KG' }] });
+  const v = await w.driverOf(await w.opp('OPP0001'));
+  const ask = async (who, text) => { await who('chat', { text }); return (await who('state')).messages.at(-1).text; };
+  assert.match(await ask(d3, 'who is collecting my food?'), /^OPP0001\nDriver: /);
+  assert.match(await ask(v, 'where do I deliver?'), /Delivery address: /);
+  for (const who of [d3, v]) for (const q of ['OPP0002', 'show all requests', 'requests for Shilpakala Vedika']) assert.doesNotMatch(await ask(who, q), /Noodles|Shilpakala|OPP0002/);
+  for (const { body } of fake.seen) assert.ok(JSON.stringify(body.output_config.format.schema).split('anyOf').length - 1 <= 16);
+  w.close();
+});
+
 test('admin adds a driver by chat', async () => {
   const w = await world();
   const say = async (text) => { assert.equal((await w.admin('chat', { text })).code, 200); const s = await w.admin('state'); return { ...s.messages.at(-1), s }; };

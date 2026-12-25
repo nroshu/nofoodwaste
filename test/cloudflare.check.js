@@ -100,6 +100,16 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       assert.ok(texts.some((x) => x.includes('Phone: 9800001003')) && texts.some((x) => /hunger spots\. Status is Approved/.test(x)));
     }),
 
+    t.test('a donor asks about their own requests', async () => {
+      const d = person('donor');
+      const { id } = await d('register', { name: 'Own Records Kitchen', address: '3 C Street', pincode: '500034', phone: '98000 00005', password: 'test-pass-1' });
+      assert.equal((await admin('donor-status', { id, status: 'Approved' })).code, 200);
+      assert.equal((await d('login', { user: id, password: 'test-pass-1' })).code, 200);
+      const ask = async (text) => { assert.equal((await d('chat', { text })).code, 200); return (await d('state')).messages.at(-1).text; };
+      assert.match(await ask('my past requests'), /^You have no food requests yet/);
+      assert.match(await ask('who is the driver for OPP0001?'), /^I can't find that among your requests/);
+    }),
+
     t.test('drivers have dummy phone numbers', async () => {
       for (const v of (await admin('state')).vehicles) assert.equal(v.phone, `980000${v.vehicle_number.slice(-4)}`);
     }),

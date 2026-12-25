@@ -2,11 +2,11 @@
 // With ANTHROPIC_API_KEY set, Claude reads the message. Without it, simple text patterns do.
 
 import { createClock } from './clock.js';
-import { readQuestion, ASKING, TABLES, FIELD_NAMES, OPS } from './lookup.js';
+import { readQuestion, readOwnQuestion, OWN, ASKING, TABLES, FIELD_NAMES, OPS } from './lookup.js';
 
 export const INTENTS = {
-  donor: ['request', 'status', 'yes', 'no', 'help', 'other'],
-  driver: ['ack', 'pickup', 'deliver', 'status', 'help', 'other'],
+  donor: ['request', 'status', 'query', 'yes', 'no', 'help', 'other'],
+  driver: ['ack', 'pickup', 'deliver', 'status', 'query', 'help', 'other'],
   admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'query', 'add_donor', 'add_spot', 'add_vehicle', 'answer', 'skip', 'change', 'yes', 'cancel', 'help', 'other'],
 };
 
@@ -173,6 +173,12 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
   const reason = /\b(?:because|reason:?)\s+(.+)$/i.exec(t);
   if (reason) out.reason = reason[1].trim();
 
+  if (role !== 'admin') {
+    if (has(/^\s*what (?:can|do) you do\b/i) || (!out.items.length && has(/^\s*how\s+(?:do|can|should)\s+(?:i|we)\b/i))) return { ...out, intent: 'help' };
+    const own = readOwnQuestion(t, { role, now, clock, hasFood: out.items.length > 0, detailed: Boolean(out.items.length && (out.ready_by || out.safe_until)) || (role === 'donor' && Boolean(out.ready_by || out.safe_until)) });
+    if (own) return { ...EMPTY, items: [], intent: 'query', query: own, opportunity_id: out.opportunity_id };
+  }
+
   const greeting = /^(hi|hello|hey|namaste|help|good\s+(morning|afternoon|evening))\b/i;
   if (role === 'donor') {
     if (out.items.length || out.ready_by || out.safe_until || out.servings || out.pickup_location || has(/\b(excess|surplus|leftover|donate|rescue)\b/i)) out.intent = 'request';
@@ -203,6 +209,14 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
 }
 
 const nullable = (type) => ({ anyOf: [{ type }, { type: 'null' }] });
+const querySchema = (fields, table) => ({
+  type: 'object', additionalProperties: false, required: [...(table ? ['table'] : []), 'fields', 'filters', 'mention', 'order'],
+  properties: {
+    ...(table && { table: { type: 'string', enum: ['none', ...Object.keys(TABLES)] } }), fields: { type: 'array', items: { type: 'string', enum: fields } },
+    filters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['field', 'op', 'value'], properties: { field: { type: 'string', enum: fields }, op: { type: 'string', enum: OPS }, value: { type: 'string' } } } },
+    mention: nullable('string'), order: { type: 'string', enum: ['none', 'most', 'least'] },
+  },
+});
 const adminSchema = {
   type: 'object', additionalProperties: false, required: ['intent', 'opportunity_id', 'target_id', 'reason', 'place', 'query'],
   properties: {
@@ -211,19 +225,12 @@ const adminSchema = {
       type: 'object', additionalProperties: false, required: ['name', 'address', 'pincode', 'people', 'contact_name', 'phone', 'map_link', 'vehicle_number', 'driver', 'last_pincode', 'available'],
       properties: { name: nullable('string'), address: nullable('string'), pincode: nullable('string'), people: nullable('number'), contact_name: nullable('string'), phone: nullable('string'), map_link: nullable('string'), vehicle_number: nullable('string'), driver: nullable('string'), last_pincode: nullable('string'), available: nullable('boolean') },
     },
-    query: {
-      type: 'object', additionalProperties: false, required: ['table', 'fields', 'filters', 'mention', 'order'],
-      properties: {
-        table: { type: 'string', enum: ['none', ...Object.keys(TABLES)] }, fields: { type: 'array', items: { type: 'string', enum: FIELD_NAMES } },
-        filters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['field', 'op', 'value'], properties: { field: { type: 'string', enum: FIELD_NAMES }, op: { type: 'string', enum: OPS }, value: { type: 'string' } } } },
-        mention: nullable('string'), order: { type: 'string', enum: ['none', 'most', 'least'] },
-      },
-    },
+    query: querySchema(FIELD_NAMES, true),
   },
 };
 const schemaFor = (role) => (role === 'admin' ? adminSchema : {
   type: 'object', additionalProperties: false,
-  required: ['intent', 'items', 'servings', 'ready_by', 'safe_until', 'pickup_location', 'opportunity_id', 'target_id', 'reason'],
+  required: ['intent', 'items', 'servings', 'ready_by', 'safe_until', 'pickup_location', 'opportunity_id', 'target_id', 'reason', 'query'],
   properties: {
     intent: { type: 'string', enum: INTENTS[role] },
     items: {
@@ -238,12 +245,14 @@ const schemaFor = (role) => (role === 'admin' ? adminSchema : {
     },
     servings: nullable('number'), ready_by: nullable('string'), safe_until: nullable('string'), pickup_location: nullable('string'),
     opportunity_id: nullable('string'), target_id: nullable('string'), reason: nullable('string'),
+    query: querySchema(Object.keys(OWN[role].fields), false),
   },
 });
 
+const ownHelp = (role) => ` query = asking for particular details of their own current or past ${OWN[role].many}, or a list, count or total of them. "query" is used only for that intent; otherwise use empty lists, mention null and order "none". fields = the details asked for, empty if none in particular. filters = the conditions stated; value is "" for missing and present; status is Current (not delivered yet), Past (delivered or closed), Requested, In-Progress, Delivered or Closed; dates are YYYY-MM-DD. If they ask about one ${OWN[role].one} without saying which, filter on status Current. mention = an ID or the name of a person or place. order = most for the latest, least for the oldest. Fields: ${Object.entries(OWN[role].fields).map(([k, v]) => `${k} (${v})`).join(', ')}.`;
 const ROLE_HELP = {
-  donor: 'request = giving details of surplus food to rescue (including answers that fill in missing details); status = asking about their requests; yes/no = answering whether this is a new batch.',
-  driver: 'ack = accepting the assigned job; pickup = food collected; deliver = food handed over; status = asking about the job.',
+  donor: 'request = giving details of surplus food to rescue (including answers that fill in missing details); status = asking about their requests; yes/no = answering whether this is a new batch.' + ownHelp('donor'),
+  driver: 'ack = accepting the assigned job; pickup = food collected; deliver = food handed over; status = asking about the current job in general.' + ownHelp('driver'),
   admin: `pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary; query = asking what the records say about donors, hunger spots, drivers and vehicles, opportunities or distances (use status only for the general progress of opportunities); add_donor / add_spot / add_vehicle = starting to add a new donor, hunger spot, or driver with their vehicle. Only while the agent is adding one: answer = giving any of its details, or a corrected detail; skip = they do not have the detail asked for; change = something is wrong but not what the new value is; yes = confirming the summary; cancel = stop adding it. "place" holds the details of the record being added, with the 6-digit pincode kept out of the address; for a driver use vehicle_number, driver (their name), phone, last_pincode and available (true or false, including when they answer yes or no to whether the driver is available); use null for anything not stated.
 "query" is used only for the query intent; otherwise use table "none", empty lists, mention null and order "none". table = the records asked about. fields = the details asked for, empty if none in particular. filters = the conditions stated, each on a field of that table; value is "" for missing and present. mention = the name, ID or vehicle number of a particular record, or for distances the two places. order = most or least for the hunger spots with the most or fewest people, or the latest or oldest opportunity.
 ${Object.entries(TABLES).map(([k, t]) => `${k}: ${Object.keys(t.fields).join(', ')}`).join('\n')}

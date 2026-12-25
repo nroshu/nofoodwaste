@@ -1,4 +1,4 @@
-// Answers the admin's questions about the records. It only reads, and passwords are never among the fields.
+// Answers questions about the records: the admin's about all of them, a donor's or driver's about their own opportunities. It only reads, and passwords are never among the fields.
 // A question becomes { table, fields, filters, mention, order }, written by the text patterns here or by Claude.
 import { normName } from './rules.js';
 
@@ -52,12 +52,12 @@ const AREA = /\b(?:in|near|around|at|from)\s+(?:the\s+)?(?!(?:progress|total|all
 /** Whether a message opens like a question or a request for a list. */
 export const ASKING = /^\s*(?:please\s+)?(?:which|what|who|whose|whom|when|where|how\s+(?:many|much|far)|did|does|do|is|are|has|have|was|were|show|list|find|give\s+me|tell\s+me|display|search)\b/i;
 
-export function readQuestion(text, { now, clock }) {
+export function readQuestion(text, { now, clock, force = null }) {
   let t = text.trim();
   const take = (re, use) => { const m = re.exec(t); if (m) { use(m); t = `${t.slice(0, m.index)} ${t.slice(m.index + m[0].length)}`; } return Boolean(m); };
   const opp = /\bOPP[-\s]?\d+\b/i.test(t);
   const first = NOUNS.map(([table, re]) => ({ table, at: re.exec(t)?.index ?? -1 })).filter((x) => x.at >= 0).sort((a, b) => a.at - b.at)[0]?.table;
-  let table = first === 'distances' || /\bhow far\b|\bdistances?\b/i.test(t) ? 'distances' : OPP_NOUN.test(t) && !(opp && first) ? 'opportunities' : first || (WEAK_OPP.test(t) ? 'opportunities' : null);
+  let table = force || (first === 'distances' || /\bhow far\b|\bdistances?\b/i.test(t) ? 'distances' : OPP_NOUN.test(t) && !(opp && first) ? 'opportunities' : first || (WEAK_OPP.test(t) ? 'opportunities' : null));
   const filters = [], fields = [];
   const want = (f) => { if (!fields.includes(f)) fields.push(f); };
   const only = (field, op, value = '') => filters.push({ field, op, value: String(value) });
@@ -83,6 +83,7 @@ export function readQuestion(text, { now, clock }) {
       const verb = /\bdelivered\b/i.test(t) ? 'delivered_at' : /\bclosed\b/i.test(t) ? 'closed_at' : /\b(?:picked up|collected)\b/i.test(t) ? 'pickedup_at' : 'created_at';
       const dated = take(/\btoday(?:'s)?\b/i, () => only(verb, 'is', day(0))) || take(/\byesterday(?:'s)?\b/i, () => only(verb, 'is', day(1)))
         || take(/\b(?:this|last|past)\s+week\b/i, () => only(verb, 'at_least', day(6))) || take(/\b(?:last|past)\s+(\d{1,3})\s+days?\b/i, (m) => only(verb, 'at_least', day(Number(m[1]) - 1)))
+        || take(/\b(?:last|past|previous)\s+month\b/i, () => { const start = `${day(0).slice(0, 8)}01`, [y, m] = start.split('-').map(Number); only(verb, 'at_least', m === 1 ? `${y - 1}-12-01` : `${y}-${String(m - 1).padStart(2, '0')}-01`); only(verb, 'less', start); })
         || take(/\bthis month\b/i, () => only(verb, 'at_least', `${day(0).slice(0, 8)}01`))
         || take(new RegExp(`\\b(?:on\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTHS.join('|')})[a-z]*\\b`, 'i'), (m) => {
           const md = `${String(MONTHS.indexOf(m[2].toLowerCase()) + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`, year = Number(day(0).slice(0, 4));
@@ -171,6 +172,7 @@ function matches(table, row, { field, op, value }, clock) {
   if (empty) return false;
   if (field === 'status' && (op === 'is' || op === 'contains')) {
     const s = squash(v), x = squash(value);
+    if (x === 'current' || x === 'past') return ['requested', 'inprogress'].includes(s) === (x === 'current');
     return x === 'pending' ? WAITING[table].includes(s) : x === 'open' ? s !== 'closed' : s === x;
   }
   let x = value;
@@ -308,3 +310,154 @@ function distance(q, data, show, open) {
 }
 /** Whether a text gives the full name or ID of a record, for questions with no other clue, such as "tell me about Taj Deccan". */
 export const namesRecord = (text, data) => { const r = findNamed(text, data, null, false); return Boolean(r.found?.length); };
+
+// ---------- a donor's or driver's questions about their own opportunities ----------
+const OWN_FIELDS = { id: 'ID', status: 'Status', food: 'Food' };
+const OWN_TIMES = { created_at: 'Requested', ready_by: 'Ready by', safe_until: 'Safe until', pickup_eta: 'Pickup expected', pickedup_at: 'Picked up', delivered_at: 'Delivered', closed_at: 'Closed', people_fed: 'People fed' };
+/** Only what each person's own page already shows them. */
+export const OWN = {
+  donor: { one: 'request', many: 'requests', brief: ['status', 'food', 'spot', 'created_at'], fields: { ...OWN_FIELDS, spot: 'Hunger spot', driver: 'Driver', vehicle_number: 'Vehicle', pickup_location: 'Pickup location', ...OWN_TIMES } },
+  driver: {
+    one: 'job', many: 'jobs', brief: ['status', 'food', 'donor', 'spot', 'delivered_at'],
+    fields: { ...OWN_FIELDS, donor: 'Donor', pickup_location: 'Pickup location', pickup_map: 'Pickup map', spot: 'Hunger spot', drop_address: 'Delivery address', spot_map: 'Delivery map', spot_contact: 'Hunger spot contact', spot_phone: 'Hunger spot phone', ...OWN_TIMES },
+  },
+};
+const THINGS = '(?:requests?|donations?|pick\\s?-?ups?|deliver(?:y|ies)|jobs?|trips?|orders?|opportunit(?:y|ies)|rescues?|assignments?)';
+const PLURAL = '(?:requests|donations|pick\\s?-?ups|deliveries|jobs|trips|orders|opportunities|rescues|assignments)';
+const MANY = /\b(?:requests|donations|pick\s?-?ups|deliveries|jobs|trips|orders|opportunities|rescues|assignments|all|history|how many|total|ever|list|so far)\b/i;
+const PAST = /\b(?:past|previous(?:ly)?|completed|finished|earlier|older?|history|done|made)\b/i, CURRENT = /\b(?:current(?:ly)?|active|ongoing|open|pending|upcoming|right now)\b/i;
+
+/** Returns null unless the message asks about the sender's opportunities. "detailed": it also gives food with a time, so it is a request, not a question. */
+export function readOwnQuestion(text, { role, now, clock, detailed = false, hasFood = false }) {
+  if (detailed || /^\s*(?:how\s+(?:do|can|should|to)\b|(?:can|could|will|would|please)\b.*\b(?:pick|collect|take)\b)/i.test(text)) return null;
+  const strong = /^\s*(?:please\s+|and\s+|so\s+)?(?:which|what|who|whose|whom|when|where|how\s+(?:many|much)|did|was|were|show|list|find|give\s+me|tell\s+me|display|search)\b/i.test(text);
+  const opp = /\bOPP[-\s]?\d+\b/i.test(text);
+  // Without a question word it must be a list ("closed requests") or name a detail ("phone of the hunger spot"): "my pickup is done" is news, not a question.
+  const asks = strong || (!hasFood && (/\?\s*$/.test(text) || /^\s*(?:status of\s+)?OPP[-\s]?\d+\s*[?.]*$/i.test(text) || (new RegExp(`\\b${PLURAL}\\b`, 'i').test(text) && !/^\s*(?:we|i|there)\b/i.test(text))
+    || new RegExp(`\\b(?:past|previous|earlier|old|current|recent|last|latest)\\s+(?:food\\s+)?${THINGS}\\b|\\bhistory\\b`, 'i').test(text) || /^\s*(?:the\s+)?(?:phone|contact|address|map|details?|name|vehicle|driver|hunger\s?spot|location)\b[^?]*\b(?:of|for|number|details?|person)\b/i.test(text)));
+  if (!asks && !(role === 'donor' && opp && !hasFood)) return null;
+
+  let t = text;
+  const cut = (re) => { const m = re.exec(t); if (m) t = `${t.slice(0, m.index)} ${t.slice(m.index + m[0].length)}`; return m; };
+  const extra = [];
+  const few = cut(/\b(?:last|latest|recent|past)\s+(\d{1,2})\b(?!\s*(?:days?|weeks?|months?))/i);
+  const past = PAST.test(t.replace(/\bpast\s+(?:week|month|\d+\s+days?)\b/gi, '')) && cut(/\b(?:past(?!\s+(?:week|month|\d))|previous(?:ly)?|completed|finished|earlier|older?|history|done|made)\b/i);
+  const current = !past && cut(CURRENT);
+  if (past) extra.push({ field: 'status', op: 'is', value: 'Past' });
+  if (current) extra.push({ field: 'status', op: 'is', value: 'Current' });
+  // "did I deliver yesterday" and "what did I pick up" mean the day it happened
+  const told = t.replace(/\b(?:did|have|has)\b([^.?]*?)\bdeliver\b/i, 'did$1delivered').replace(/\b(?:did|have|has)\b([^.?]*?)\bpick(?:ed)?\s+up\b/i, 'did$1picked up').replace(/\b(?:did|have|has)\b([^.?]*?)\bcollect\b/i, 'did$1collected');
+  const q = readQuestion(told, { now, clock, force: 'opportunities' });
+  const add = (...f) => f.forEach((x) => { if (!q.fields.includes(x)) q.fields.push(x); });
+  const drop = (...f) => { q.fields = q.fields.filter((x) => !f.includes(x)); };
+  const has = (re) => re.test(text);
+
+  const topic = opp || past || current || few || q.fields.length || has(new RegExp(`\\b${THINGS}\\b`, 'i')) || has(/\b(?:food|driver|vehicle|hunger\s?spot|spot|donated?|deliver(?:ed)?|pick(?:ed)?\s?-?up|collect(?:ed)?)\b/i);
+  if (!topic) return null;
+  if (has(/\b(?:DN|HSP)\s?\d+\b/i) || has(role === 'donor' ? /\b(?:donors|(?:all|other|free|available)\s+(?:the\s+)?(?:drivers?|vehicles?)|hunger\s?spots?\s+(?:in|near|for|with))\b/i : /\b(?:drivers|vehicles|(?:all|list|other)\s+(?:the\s+)?(?:donors|hunger\s?spots))\b/i)) return { others: true };
+
+  if (/\bwhere\b|\baddress\b|\blocations?\b|\bmaps?\b|\bdirections?\b/i.test(text)) {
+    const collect = has(/\b(?:pick|collect|donor|from)\b|\bpick\s?-?up\b/i), deliver = has(/\b(?:deliver(?:ed|y)?|drop|hunger|spot|go(?:ing)?|went|gone|taken?)\b/i);
+    drop('address', 'map_link', 'pickup_location');
+    if (role === 'donor') {
+      if (has(/\b(?:driver|vehicle|van|truck)\b/i)) add('driver', 'pickup_eta', 'status'); else if (collect && !deliver) add('pickup_location'); else add('spot', 'status');
+    } else {
+      if (collect || !deliver) add('pickup_location', 'pickup_map');
+      if (deliver || !collect) add('spot', 'drop_address', 'spot_map');
+    }
+  }
+  if (q.fields.some((f) => ['phone', 'contact_name'].includes(f)) && role === 'driver' && !(has(/\bdonor/i) && !has(/\b(?:hunger|spot|deliver|drop)/i))) {
+    const both = q.fields.includes('contact_name') || has(/\bwho\b/i);
+    drop('phone', 'contact_name');
+    if (both) add('spot_contact');
+    add('spot_phone');
+  }
+  if (has(/\bwhen\b/i)) {
+    if (has(/\b(?:arriv|com(?:e|ing)|reach|pick|collect)/i)) add('pickup_eta', 'pickedup_at');
+    if (has(/\bdeliver/i)) add('delivered_at', 'safe_until');
+  }
+  if (has(/\bvehicle\b/i) && role === 'donor') add('vehicle_number', 'driver');
+  if (has(/\bdriver\b/i) && role === 'donor') add('driver');
+  if (has(/\bwho\b.*\b(?:pick|collect|com(?:e|ing)|deliver)/i) && role === 'donor') add('driver', 'vehicle_number');
+  if (has(/\b(?:which|what)\s+(?:hunger\s?)?spot\b|\bwho\s+(?:got|received|ate)\b/i)) add('spot');
+  if (has(/\b(?:which|what|who)\b.*\bdonor\b/i) && role === 'driver') add('donor');
+  if (has(/\bwhat\s+(?:food|did|do|have|should)\b|\bhow much\b/i)) add('food');
+  if (/\bhow many people\b|\bfed\b/i.test(text)) { drop('people'); add('people_fed'); }
+  // "was my food delivered?" asks about one request; "which were delivered" picks from all of them
+  const yesNo = /^\s*(?:is|are|was|were|has|have|did)\b/i.test(text) && !MANY.test(text);
+  if (yesNo) for (const f of q.filters.splice(0)) DATES.includes(f.field) || f.field === 'people_fed' ? q.filters.push(f) : add(...(f.field === 'status' ? ['status', 'delivered_at'] : [f.field]));
+  const filters = [...extra, ...q.filters];
+  if (!opp && !filters.length && !few && q.order === 'none' && !MANY.test(text) && !(q.mention && /[A-Z]/.test(q.mention))) filters.push({ field: 'status', op: 'is', value: 'Current' });
+  return { fields: q.fields, filters, order: q.order, limit: few ? Number(few[1]) : 0, mention: /[A-Z]/.test(q.mention || '') ? q.mention : null, text };
+}
+
+/** rows: the sender's own opportunities only, newest first. Nothing else is looked at, so nothing else can be shown. */
+export function answerOwnQuestion(q, { role, rows: mine, clock }) {
+  const T = OWN[role];
+  if (q.others) return { text: `I can only look up your own ${T.many}.` };
+  const said = [q.text, q.mention].filter(Boolean).join(' ');
+  if (!mine.length && !/\bOPP[-\s]?\d/i.test(said)) return { text: role === 'donor' ? 'You have no food requests yet.' : 'You have no jobs on record yet.' };
+  const notMine = { text: `I can't find that among your ${T.many}.` };
+  const uniq = (list, key) => [...new Map(list.map((x) => [x[key], x])).values()];
+  const data = {
+    donors: role === 'driver' ? uniq(mine.map((r) => ({ name: r.donor })), 'name') : [], hunger_spots: uniq(mine.flatMap((r) => r.spots.map((name) => ({ name }))), 'name'),
+    vehicles: role === 'donor' ? uniq(mine.filter((r) => r.vehicle_number).map((r) => ({ vehicle_number: r.vehicle_number, driver: r.driver })), 'vehicle_number') : [], opportunities: mine,
+  };
+  let hit = findNamed(said, data, null, false);
+  if (!hit.missing && !hit.found.length) hit = findNamed(said, data, null, true);
+  if (hit.missing || (q.mention && !hit.found.length)) return notMine;
+
+  let rows = mine, among = '', fields = [...(q.fields || [])];
+  let filters = (q.filters || []).filter((f) => OPS.includes(f.op)).map((f) => ({ ...f, value: String(f.value ?? '') }))
+    .map((f) => (f.field === 'status' && squash(f.value) === 'delivered' && ['is', 'not'].includes(f.op) ? { field: 'delivered_at', op: f.op === 'is' ? 'present' : 'missing', value: '' } : f)); // a closed one was delivered too
+  if (hit.found.length) {
+    const ids = hit.found.filter((x) => x.table === 'opportunities').map((x) => x.row.id);
+    if (ids.length) {
+      rows = mine.filter((r) => ids.includes(r.id));
+      for (const f of filters) if (T.fields[f.field] && !fields.includes(f.field) && !['current', 'past'].includes(squash(f.value))) fields.push(f.field);
+      filters = [];
+    } else {
+      const is = (r, x) => (x.table === 'donors' ? r.donor === x.row.name : x.table === 'hunger_spots' ? r.spots.includes(x.row.name) : r.vehicle_number === x.row.vehicle_number);
+      rows = mine.filter((r) => hit.found.some((x) => is(r, x)));
+      among = ` for ${hit.found.map((x) => nameOf(x.table, x.row)).join(', ')}`;
+      filters = filters.filter((f) => f.op !== 'contains');
+    }
+  }
+  const odd = filters.find((f) => !T.fields[f.field]);
+  if (odd) return { text: `Your ${T.many} don't show that, so I can't search by it.` };
+  const total = rows.length, all = rows;
+  rows = rows.filter((r) => filters.every((f) => matches('opportunities', r, f, clock)));
+  const say = (f) => (f.field === 'status' && ['current', 'past'].includes(squash(f.value)) ? (squash(f.value) === 'current' ? 'Not delivered yet' : 'Delivered or closed')
+    : f.field === 'delivered_at' && ['present', 'missing'].includes(f.op) ? (f.op === 'present' ? 'Delivered' : 'Not delivered yet') : `${T.fields[f.field]}${filterText('opportunities', f).slice(TABLES.opportunities.fields[f.field]?.length ?? 0)}`);
+  const conditions = filters.map(say).join(', ');
+  let before = '';
+  if (!rows.length) {
+    const onlyCurrent = filters.length === 1 && squash(filters[0].value) === 'current';
+    if (!onlyCurrent || !all.length) return { text: `You have no ${T.many}${among}${conditions ? ` that match: ${conditions}` : ''}.` };
+    rows = [all[0]];
+    before = `You have no current ${T.many}${among}. Your latest one was:\n`;
+    filters = [];
+  }
+  let pick = '';
+  if (['most', 'least'].includes(q.order) && !q.limit) { rows = [rows.at(q.order === 'most' ? 0 : -1)]; pick = q.order === 'most' ? ' (latest)' : ' (oldest)'; }
+  if (q.limit) { rows = rows.slice(0, q.limit); pick = ' (latest)'; }
+
+  fields = [...new Set(fields.map((f) => ({ address: 'pickup_location', people: 'people_fed' })[f] || f))];
+  const unknown = fields.filter((f) => !T.fields[f]);
+  fields = fields.filter((f) => T.fields[f] && !(rows.length > 1 && f === 'id'));
+  const label = (f) => (TABLES.opportunities.fields[f] || TABLES.donors.fields[f] || TABLES.hunger_spots.fields[f] || TABLES.vehicles.fields[f] || f).toLowerCase();
+  const tail = unknown.length ? `\nYour ${T.many} don't show: ${unknown.map(label).join(', ')}.` : '';
+  const none = { spot: 'Not decided yet', driver: 'Not assigned yet', vehicle_number: 'Not assigned yet', delivered_at: 'Not yet', pickedup_at: 'Not yet', closed_at: 'Not yet', people_fed: 'Not confirmed yet' };
+  const show = (f, v) => (v === null || v === undefined || v === '' ? none[f] || 'Not given' : DATES.includes(f) ? clock.fmt(v) : typeof v === 'number' ? v.toLocaleString('en-IN') : v);
+  if (rows.length === 1) {
+    const r = rows[0], done = Boolean(r.delivered_at || r.closed_at);
+    const list = fields.length ? fields.filter((f) => f !== 'id') : Object.keys(T.fields).filter((f) => f !== 'id' && !([null, undefined, ''].includes(r[f]) && !['spot', 'driver'].includes(f)) && !(done && ['pickup_eta', 'ready_by'].includes(f)));
+    return { opp: r.id, text: `${before}${r.id}${pick}\n${(list.length ? list : ['status']).map((f) => `${T.fields[f]}: ${show(f, r[f])}`).join('\n')}${tail}` };
+  }
+  const cols = fields.length ? fields : T.brief.filter((f) => !(f === 'delivered_at' && filters.some((x) => squash(x.value) === 'current')));
+  const plain = ['status', 'food', 'spot', 'donor', 'driver', 'drop_address', 'pickup_location'];
+  const lines = rows.slice(0, LIMIT).map((r) => `${r.id}: ${cols.map((f) => ([null, undefined, ''].includes(r[f]) ? `${T.fields[f]} ${show(f, r[f]).toLowerCase()}` : plain.includes(f) ? show(f, r[f]) : `${T.fields[f]} ${show(f, r[f])}`)).join('; ')}`);
+  const kg = Math.round(rows.reduce((n, r) => n + r.kg, 0) * 100) / 100, fed = rows.reduce((n, r) => n + (r.people_fed || 0), 0);
+  const sums = [cols.includes('food') && kg && `Total weight: ${kg.toLocaleString('en-IN')} kg`, (cols.includes('people_fed') || fed) && `Total people fed, as confirmed by the NGO: ${fed.toLocaleString('en-IN')}`].filter(Boolean);
+  return { text: `${conditions || pick ? `${rows.length} of your ${total}` : `Your ${rows.length}`} ${T.many}${among}${pick}${conditions ? `. ${conditions}` : ''}:\n${lines.join('\n')}${rows.length > LIMIT ? `\nAnd ${rows.length - LIMIT} more. Ask for a shorter period, for example "this month".` : ''}${sums.length ? `\n${sums.join('\n')}` : ''}${tail}` };
+}

@@ -2,7 +2,7 @@
 import { Buffer } from 'node:buffer';
 import { randomInt } from 'node:crypto';
 import { hashPassword, checkPassword, normalizeVehicle, newToken, sha256 } from './auth.js';
-import { answerQuestion, namesRecord } from './lookup.js';
+import { answerQuestion, answerOwnQuestion, namesRecord } from './lookup.js';
 import { matchSpot, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
 export class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
@@ -655,8 +655,8 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
 
   // ---------- chat ----------
   const HELP = {
-    donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask for the status of your requests.',
-    driver: 'I can show your current job, record that you accept it, and take the pickup and delivery details with photos.',
+    donor: 'I can arrange a pickup for surplus food. Tell me the food with quantities, when it is ready and until when it is safe, for example: "25 kg biryani and 10 kg dal, ready by 2 pm, safe until 6 pm". You can also ask about your current and past requests, for example "who is collecting my food", "my past requests" or "how much did I donate this month".',
+    driver: 'I can show your current job, record that you accept it, and take the pickup and delivery details with photos. You can also ask about your current and past jobs, for example "where do I deliver", "my past jobs" or "what did I deliver yesterday".',
     admin: 'I can answer questions about the records, add donors, hunger spots and drivers, show what is waiting for you, track opportunities, prepare approvals and closures, and report totals and conversation costs. Try "phone of DN4", "which drivers are free", "add a hunger spot", "add a driver", "what is pending" or "status OPP0001".',
   };
   const OUT_OF_SCOPE = 'I can only help with food rescue, so I can\'t answer that.';
@@ -686,6 +686,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       if (!draft.escalated) escalateDraft(userId, 'I asked the donor once and some details are still missing.');
       return { pending: true, text: `Some details are still missing: ${r.missing.join('; ')}. I've sent your request to the NGO admin. You can still send the details here.` };
     }
+    if (p.intent === 'query' && p.query) return answerOwnQuestion({ ...p.query, mention: p.query.mention || p.opportunity_id }, { role: 'donor', rows: ownRecords('donor', userId), clock });
     if (p.intent === 'status') {
       const mine = all('SELECT * FROM opportunities WHERE donor_id=? ORDER BY n DESC LIMIT 5', userId);
       const asked = p.opportunity_id && mine.find((o) => o.id === p.opportunity_id);
@@ -699,6 +700,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     const o = one("SELECT * FROM opportunities WHERE vehicle_id=? AND status IN ('Requested','In-Progress') ORDER BY n DESC", Number(userId));
     if (p.intent === 'help') return { opp: o?.id, text: HELP.driver };
     if (p.intent === 'other') return { opp: o?.id, text: OUT_OF_SCOPE };
+    if (p.intent === 'query' && p.query) return answerOwnQuestion({ ...p.query, mention: p.query.mention || p.opportunity_id }, { role: 'driver', rows: ownRecords('driver', userId), clock });
     if (!o) return { text: 'You have no job right now. I\'ll message you when a pickup is assigned.' };
     if (p.intent === 'ack') {
       if (o.status !== 'Requested' || o.acked_at) return { opp: o.id, text: `${o.id} is already accepted.` };
@@ -732,6 +734,22 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       })),
       distances: all('SELECT a,b,km FROM distances ORDER BY a,b').map((d) => ({ from: d.a, to: d.b, km: d.km })),
     };
+  }
+
+  /** A donor's requests or a driver's jobs, and nobody else's. */
+  function ownRecords(role, userId) {
+    const mine = role === 'donor' ? all('SELECT * FROM opportunities WHERE donor_id=? ORDER BY n DESC', userId) : all('SELECT * FROM opportunities WHERE vehicle_id=? ORDER BY n DESC', Number(userId));
+    return mine.map((o) => {
+      const items = JSON.parse(o.actual_count || o.estimated_count);
+      const drops = [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,address,pincode,map_link,contact_name,phone FROM hunger_spots WHERE id=?', s)).filter(Boolean);
+      const each = (f) => drops.map(f).filter(Boolean).join(' and ');
+      return {
+        id: o.id, status: o.status, food: itemText(items), kg: totalKg(items), spot: o.spot_name, spots: drops.map((s) => s.name), pickup_location: o.pickup_location,
+        created_at: o.created_at, ready_by: o.food_ready_by, safe_until: o.safe_until, pickup_eta: o.pickup_eta, pickedup_at: o.pickedup_at, delivered_at: o.delivered_at, closed_at: o.closed_at, people_fed: o.people_fed_confirmed,
+        ...(role === 'donor' ? { driver: o.driver_name, vehicle_number: o.vehicle_id ? one('SELECT vehicle_number n FROM vehicles WHERE id=?', o.vehicle_id)?.n : null }
+          : { donor: o.donor_name, pickup_map: o.pickup_map, drop_address: each((s) => `${s.address} ${s.pincode}`), spot_map: each((s) => s.map_link), spot_contact: each((s) => s.contact_name), spot_phone: each((s) => s.phone) }),
+      };
+    });
   }
 
   // ---------- adding a donor, hunger spot or driver by chat ----------
