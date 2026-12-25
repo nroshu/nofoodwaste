@@ -1,9 +1,10 @@
-// Turns a chat message into structured fields. It never decides anything: the rules in agent.js do that.
+// The app's requests to Claude: turning a chat message into structured fields, and choosing from a list the rules made.
 // With ANTHROPIC_API_KEY set, Claude reads the message. Without it, simple text patterns do.
 
 import { createClock } from './clock.js';
 import { readCount, asksToCompare, UNNAMED } from './count.js';
 import { readCheck, cleanCheck, CHECK } from './check.js';
+import { CHOICE_PROMPT, choiceSchema } from './choose.js';
 import { readQuestion, readOwnQuestion, OWN, ASKING, TABLES, FIELD_NAMES, OPS } from './lookup.js';
 
 export const INTENTS = {
@@ -344,29 +345,37 @@ export function createReader({ config, client = null, clock = createClock(config
   const price = (model) => config.usd_per_million_tokens[model] || config.usd_per_million_tokens[config.model];
   const cost = (model, input, output) => (input * price(model).input + output * price(model).output) / 1e6;
 
-  async function readWithClaude({ role, text, now, context }) {
+  /** One request to Claude, answered as JSON that fits the schema. parsed is null, with the reason in why, if it can't be used. */
+  async function ask(system, schema, content) {
     const response = await inTime((signal) => client.beta.messages.create({
       model: config.model, max_tokens: 8000,
       betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
-      output_config: { effort: config.effort, format: { type: 'json_schema', schema: schemaFor(role) } },
-      system: systemPrompt(role),
-      messages: [{ role: 'user', content: `Time now: ${clock.isoLocal(now)}\nAlready known about this conversation: ${context || 'nothing'}\n\n<message>\n${text}\n</message>` }],
+      output_config: { effort: config.effort, format: { type: 'json_schema', schema } },
+      system,
+      messages: [{ role: 'user', content }],
     }, { signal, maxRetries: 0 }));
     const u = response.usage;
     const input = u.input_tokens + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
     const usage = { mode: 'claude', model: response.model, input, output: u.output_tokens, cost: cost(response.model, input, u.output_tokens) };
     if (response.stop_reason !== 'end_turn') return { usage, parsed: null, why: response.stop_reason };
+    try { return { usage, parsed: JSON.parse(response.content.filter((b) => b.type === 'text').map((b) => b.text).join('')) }; } catch { return { usage, parsed: null, why: 'unreadable reply' }; }
+  }
+
+  async function readWithClaude({ role, text, now, context }) {
+    const { usage, parsed: p, why } = await ask(systemPrompt(role), schemaFor(role), `Time now: ${clock.isoLocal(now)}\nAlready known about this conversation: ${context || 'nothing'}\n\n<message>\n${text}\n</message>`);
+    if (why) return { usage, parsed: null, why };
     try {
-      const p = JSON.parse(response.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
       if (!INTENTS[role].includes(p.intent)) return { usage, parsed: null, why: 'unknown intent' };
       return { usage, parsed: { ...EMPTY, ...p, place: p.place || {}, check: cleanCheck(p.check), ready_by: clock.parse(p.ready_by), safe_until: clock.parse(p.safe_until) } };
     } catch { return { usage, parsed: null, why: 'unreadable reply' }; }
   }
 
+  const ready = () => Boolean(client) && time() >= pausedUntil;
+
   return {
     mode: client ? 'claude' : 'patterns',
     async read(input) {
-      if (client && time() >= pausedUntil) {
+      if (ready()) {
         try {
           const r = await readWithClaude(input);
           if (r.parsed) return r;
@@ -380,6 +389,21 @@ export function createReader({ config, client = null, clock = createClock(config
         }
       }
       return { usage: null, parsed: readWithPatterns({ ...input, clock }) };
+    },
+    /** Can Claude be asked to choose a hunger spot and driver right now? */
+    canChoose: () => config.claude_chooses !== false && ready(),
+    /** Asks Claude to pick one of the options. Never throws: { option: null, why } means the rules must choose. */
+    async choose(facts) {
+      if (!ready()) return { option: null, reason: null, usage: null, why: 'Claude is not available' };
+      const keys = facts.options.map((o) => o.option);
+      try {
+        const { usage, parsed, why } = await ask(CHOICE_PROMPT, choiceSchema(keys), JSON.stringify(facts));
+        if (why || !keys.includes(parsed?.option)) return { option: null, reason: null, usage, why: why ? `unusable reply: ${why}` : 'it chose something that is not on the list' };
+        return { option: parsed.option, reason: String(parsed.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), usage, why: null };
+      } catch (e) {
+        pausedUntil = time() + PAUSE_MS;
+        return { option: null, reason: null, usage: null, why: whyFailed(e) };
+      }
     },
     /** With no AI call there is no charge. This is what the text alone would come to, and is always labelled an estimate. */
     estimate(text, reply) {

@@ -180,6 +180,8 @@ The agent answers only questions about food rescue.
 
 The agent follows fixed rules, and asks the NGO admin when a rule says a person must decide.
 
+If Claude is connected, it chooses the hunger spot and driver from a list of choices that meet the rules. It weighs the amount, distance, time left, and who had food or jobs lately. If Claude is not connected or cannot answer, the fixed rules below choose. The NGO admin can open an opportunity to see who chose and why.
+
 | Situation | What happens |
 | --- | --- |
 | Choosing a hunger spot | The nearest approved one that suits the amount, counting 1 kg as food for 1 person |

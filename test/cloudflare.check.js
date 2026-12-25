@@ -79,8 +79,8 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       const s = await admin('state');
       o = s.opportunities.find((x) => x.id === id);
       assert.deepEqual([o.status, o.proof_status], ['Closed', 'Complete']);
-      assert.deepEqual([o.cost.donor.tokens, o.cost.driver.tokens, o.cost.admin.tokens, o.cost.estimated], [2400, 1200, 1200, false]);
-      assert.ok(s.messages.some((m) => m.text.startsWith(`Conversation cost for ${id}\nTotal: 4,800 tokens`)));
+      assert.deepEqual([o.cost.donor.tokens, o.cost.driver.tokens, o.cost.admin.tokens, o.cost.agent.tokens, o.cost.estimated], [2400, 1200, 1200, 1200, false]);
+      assert.ok(s.messages.some((m) => m.text.startsWith(`Conversation cost for ${id}\nTotal: 6,000 tokens`)));
       const photo = await d.photo(o.photos.find((p) => p.stage === 'pickup').id);
       assert.equal(photo.status, 200);
       assert.equal((await photo.arrayBuffer()).byteLength, 4500003);

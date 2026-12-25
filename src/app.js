@@ -135,9 +135,15 @@ export function createApp({ agent, log = console, practice = null }) {
     if (me === null) throw new UserError('Please sign in.', 401);
     if (practice?.full()) throw new UserError('This practice chat is full. Choose Start again to open a new one.', 429);
     at.me = me;
-    if (action === 'chat') return send(200, await agent.chat(role, me, b.text, { about: b.about, photos: b.photos }));
+    if (action === 'chat') {
+      const r = await agent.chat(role, me, b.text, { about: b.about, photos: b.photos });
+      await agent.settle();
+      return send(200, r);
+    }
     if (!Object.hasOwn(routes[role], action)) throw new UserError('Not found.', 404);
-    return send(200, routes[role][action](me, b));
+    const done = routes[role][action](me, b);
+    await agent.settle();
+    return send(200, done);
   }
 
   return async (request, { ip = 'unknown' } = {}) => {

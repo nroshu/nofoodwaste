@@ -148,7 +148,7 @@ Never share `.env` or add it to Git.
 | Name | Needed? | What it does |
 | --- | --- | --- |
 | `ADMIN_PASSWORD` | Yes | Sets the first NGO admin password. After that, change the password on the **Account** tab |
-| `ANTHROPIC_API_KEY` | No | Lets Claude read the chat messages, which is charged to your Anthropic account. Without it, the app uses text patterns |
+| `ANTHROPIC_API_KEY` | No | Lets Claude read the chat messages and choose hunger spots and drivers, which is charged to your Anthropic account. Without it, the app uses text patterns and fixed rules |
 
 The live app has only `ADMIN_PASSWORD` today. To add the key:
 

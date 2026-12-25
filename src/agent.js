@@ -9,12 +9,15 @@ import { createLogs } from './logs.js';
 import { createReports } from './report.js';
 import { readReportQuestion } from './ask-report.js';
 import { placePosition, roadKm, validPosition } from './geo.js';
+import { shortlist, pairUp, worthAsking } from './choose.js';
 import { matchSpot, rankPlans, mismatchPercent, sameItems, totalKg, available, cleanItems, isWeight, normName } from './rules.js';
 
 export class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
 const need = (ok, msg, status) => { if (!ok) throw new UserError(msg, status); };
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const HOLDS = ['match', 'vehicle', 'mismatch', 'safety', 'late'];
+const BY = { claude: 'Claude', rules: 'Fixed rules', admin: 'NGO admin' }; // who chose the hunger spot and the driver
+const CHOOSING_MS = 2 * MIN; // a choice that takes longer was interrupted, so the rules make it
 
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 const pin = (v) => { const p = str(v, 6); need(/^\d{6}$/.test(p), 'Enter a 6-digit pincode.'); return p; };
@@ -334,14 +337,20 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return { plans, current, best: plans.find((p) => !p.late) || current || plans[0] };
   }
 
+  /** Chooses the hunger spot and driver. If there is a real choice and Claude is available, it is left to Claude: see settle. */
   function assignSpot(id) {
+    setOpp(id, { spot_by: null, driver_by: null, choice_reason: null });
+    if (!leaveToClaude(id, 'spot')) spotByRules(id);
+  }
+  function spotByRules(id) {
     const o = getOpp(id);
     const food = available(JSON.parse(o.estimated_count));
     const m = matchSpot(food, spotsFrom(o.donor_pincode), rules.nearby_km);
     if (m.action === 'proceed') {
       setSpots(o, m.spots);
+      setOpp(id, { spot_by: BY.rules });
       if (m.notify) sayAdmin(`${id}: ${m.notify}`, { opp: id });
-      return assignVehicle(id);
+      return vehicleByRules(id);
     }
     const why = m.first ? `The nearest Approved hunger spot, ${m.first.name}, needs food for ${m.first.people} people (ratio ${m.first.ratio}).` : 'No Approved hunger spot is on record.';
     const best = m.options[0];
@@ -435,14 +444,16 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return { v, km: toDonor, live: live !== null, pickup, arrive, inTime: arrive <= o.safe_until };
   }
 
-  function assignVehicle(id) {
+  const freeVehicles = () => all('SELECT * FROM vehicles WHERE available=1').filter((v) => !busy(v.id));
+  function assignVehicle(id) { if (!leaveToClaude(id, 'driver')) vehicleByRules(id); }
+  function vehicleByRules(id) {
     const o = getOpp(id);
-    const plans = all('SELECT * FROM vehicles WHERE available=1').filter((v) => !busy(v.id)).map((v) => plan(o, v));
+    const plans = freeVehicles().map((v) => plan(o, v));
     const ok = plans.filter((p) => p.inTime);
     if (ok.length) {
       const known = ok.filter((p) => p.km !== null).sort((a, b) => Math.max(1, a.km) - Math.max(1, b.km) || b.live - a.live || a.km - b.km); // a pincode is only an area, so a live location wins a tie
       const pick = known[0] || ok[random(ok.length)];
-      return giveVehicle(id, pick.v.id, pick);
+      return giveVehicle(id, pick.v.id, pick, BY.rules);
     }
     const best = [...plans].sort((a, b) => (a.arrive ?? Infinity) - (b.arrive ?? Infinity)).slice(0, 2);
     raise('vehicle', {
@@ -456,6 +467,83 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     say('donor', o.donor_id, `${id}: I've asked the NGO admin to confirm a vehicle. I'll tell you as soon as one is assigned.`, { opp: id });
   }
 
+  // ---------- letting Claude choose ----------
+  // The rules list what is allowed, Claude picks one, and the rules check the pick again before anyone is told.
+  // The database cannot wait for a reply, so the opportunity is marked first and settle() finishes the job.
+  const toChoose = [];
+  /** stage: spot = hunger spot and driver together, driver = only the driver, because the hunger spot is decided. */
+  function choicesFor(o, stage) {
+    let places;
+    if (stage === 'driver') places = [{ ids: [o.hungerspot_id, o.second_spot_id].filter(Boolean), people: o.spot_people, km: null }];
+    else {
+      const m = matchSpot(available(JSON.parse(o.estimated_count)), spotsFrom(o.donor_pincode), rules.nearby_km);
+      if (m.action !== 'proceed') return []; // the admin has to approve this one
+      places = shortlist(m.ranked, m.spots[0], rules.nearby_km).map((s) => ({ ids: [s.id], people: s.people, km: s.km }));
+    }
+    return pairUp(places, freeVehicles(), (ids, v) => plan({ ...o, hungerspot_id: ids[0], second_spot_id: ids[1] || null }, v));
+  }
+  function leaveToClaude(id, stage) {
+    if (!reader.canChoose() || !worthAsking(choicesFor(getOpp(id), stage))) return false;
+    setOpp(id, { choosing: stage, choosing_at: now(), vehicle_id: null, driver_name: null });
+    toChoose.push(id);
+    return true;
+  }
+  /** What Claude gets: record numbers, amounts, distances and times. No names, addresses, phone numbers or anything a person typed. */
+  function factsFor(o, options) {
+    const minutes = (from, to) => Math.round((to - from) / MIN), week = now() - 7 * DAY;
+    return {
+      food_for_people: available(JSON.parse(o.estimated_count)), safe_for_minutes: minutes(now(), o.safe_until),
+      options: options.map(({ key, place, plan: p }) => {
+        const [a, b] = [place.ids[0], place.ids[1] || place.ids[0]];
+        const mine = '(hungerspot_id IN (?,?) OR second_spot_id IN (?,?))', at = [a, b, a, b];
+        const last = one(`SELECT MAX(delivered_at) t FROM opportunities WHERE ${mine}`, ...at).t;
+        return {
+          option: key, hunger_spot: place.ids.join(' and '), people_at_spot: place.people, km_from_pickup_to_spot: place.km,
+          hours_since_spot_last_got_food: last ? Math.round((now() - last) / HOUR) : null,
+          food_already_on_its_way_to_spot: one(`SELECT count(*) n FROM opportunities WHERE id<>? AND status IN ('Requested','In-Progress') AND ${mine}`, o.id, ...at).n > 0,
+          driver: `V${p.v.id}`, km_from_driver_to_pickup: p.km, driver_location_is_live: Boolean(p.live), driver_jobs_in_last_7_days: one('SELECT count(*) n FROM opportunities WHERE vehicle_id=? AND created_at>?', p.v.id, week).n,
+          minutes_until_pickup: minutes(now(), p.pickup), minutes_until_delivery: minutes(now(), p.arrive), spare_minutes: minutes(p.arrive, o.safe_until),
+        };
+      }),
+    };
+  }
+  /** The admin reads names, not record numbers. */
+  const withNames = (text, options) => options.reduce((t, { place, plan: p }) => place.ids.reduce((x, id) => x.replace(new RegExp(`\\b${id}\\b`, 'g'), () => one('SELECT name FROM hunger_spots WHERE id=?', id).name), t.replace(new RegExp(`\\bV${p.v.id}\\b`, 'g'), () => p.v.driver)), text);
+
+  /** Finishes the choices left to Claude. Whatever goes wrong, the rules choose, so no request is left waiting. */
+  async function settle() {
+    for (const id of toChoose.splice(0)) {
+      const waiting = one('SELECT * FROM opportunities WHERE id=? AND choosing IS NOT NULL', id);
+      if (!waiting) continue;
+      let r;
+      try { r = await reader.choose(factsFor(waiting, choicesFor(waiting, waiting.choosing))); } catch (e) { r = { option: null, why: `an error in the app: ${e.message}` }; }
+      tx(() => {
+        const o = one('SELECT * FROM opportunities WHERE id=?', id);
+        if (r.usage) run("INSERT INTO usage (persona,user_id,opportunity_id,pending,mode,model,input_tokens,output_tokens,cost_usd,created_at) VALUES ('agent','agent',?,0,?,?,?,?,?,?)", o ? id : null, r.usage.mode, r.usage.model, r.usage.input, r.usage.output, r.usage.cost, now());
+        if (!o?.choosing || o.choosing_at !== waiting.choosing_at) return; // deleted, or already settled
+        finishChoice(o, r);
+      });
+    }
+  }
+  function finishChoice(o, { option, reason, why }) {
+    const stage = o.choosing;
+    setOpp(o.id, { choosing: null, choosing_at: null });
+    if (o.status !== 'Requested') return; // the admin set another status meanwhile
+    const options = option ? choicesFor(o, stage) : [];
+    const pick = options.find((x) => x.key === option);
+    if (!pick) {
+      const because = why || 'its choice was no longer possible';
+      logs.record({ level: 'Warning', source: 'Claude', action: 'choose', message: `Claude did not choose for ${o.id}: ${because}. The fixed rules chose instead` });
+      setOpp(o.id, { choice_reason: `Claude did not choose: ${because}.` });
+      return stage === 'spot' ? spotByRules(o.id) : vehicleByRules(o.id);
+    }
+    if (stage === 'spot') { setSpots(o, pick.place.ids); setOpp(o.id, { spot_by: BY.claude }); }
+    const text = withNames(reason, options);
+    setOpp(o.id, { choice_reason: text || null });
+    giveVehicle(o.id, pick.plan.v.id, pick.plan, BY.claude);
+    sayAdmin(`${o.id}: Claude chose ${stage === 'spot' ? 'the hunger spot and the driver' : 'the driver'} from ${options.length} options that meet the rules.${text ? ` Its reason: ${text}` : ''}`, { opp: o.id });
+  }
+
   /** For two drops: how much goes where. */
   function splitText(o) {
     const two = [o.hungerspot_id, o.second_spot_id].filter(Boolean).map((s) => one('SELECT name,people FROM hunger_spots WHERE id=?', s));
@@ -463,7 +551,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   }
 
   // ---------- step 7: confirmations ----------
-  function giveVehicle(id, vehicleId, planned = null) {
+  function giveVehicle(id, vehicleId, planned = null, by = BY.admin) {
     const v = one('SELECT * FROM vehicles WHERE id=?', vehicleId);
     need(v, 'That vehicle is not on record.', 404);
     const before = getOpp(id);
@@ -472,7 +560,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     need(v.available && (!busy(v.id) || before.vehicle_id === v.id), 'That vehicle is no longer free.');
     if (before.vehicle_id && before.vehicle_id !== v.id) say('driver', before.vehicle_id, `${id} has been given to another vehicle. You don't need to collect it.`, { opp: id });
     const p = planned ?? plan(before, v), { pickup } = p;
-    setOpp(id, { vehicle_id: v.id, driver_name: v.driver, pickup_eta: pickup, drop_eta: p.arrive ?? null, ack_due: now() + rules.ack_minutes * MIN, acked_at: null });
+    setOpp(id, { driver_by: by, choosing: null, choosing_at: null, vehicle_id: v.id, driver_name: v.driver, pickup_eta: pickup, drop_eta: p.arrive ?? null, ack_due: now() + rules.ack_minutes * MIN, acked_at: null });
     if (before.vehicle_id !== v.id) clearWaiting(id);
     const o = getOpp(id);
     const what = itemText(JSON.parse(o.estimated_count));
@@ -647,7 +735,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
 
   function costOf(id) {
     const rows = all('SELECT persona, mode, SUM(input_tokens+output_tokens) tokens, SUM(cost_usd) cost FROM usage WHERE opportunity_id=? GROUP BY persona, mode', id);
-    const out = { total: { tokens: 0, cost: 0 }, donor: { tokens: 0, cost: 0 }, admin: { tokens: 0, cost: 0 }, driver: { tokens: 0, cost: 0 }, estimated: false };
+    const out = { total: { tokens: 0, cost: 0 }, donor: { tokens: 0, cost: 0 }, admin: { tokens: 0, cost: 0 }, driver: { tokens: 0, cost: 0 }, agent: { tokens: 0, cost: 0 }, estimated: false };
     for (const r of rows) for (const k of ['total', r.persona]) { out[k].tokens += r.tokens; out[k].cost += r.cost; }
     out.estimated = rows.some((r) => r.mode === 'estimate');
     out.charged = rows.filter((r) => r.mode === 'claude').reduce((t, r) => t + r.cost, 0);
@@ -657,7 +745,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   function costText(id) {
     const c = costOf(id);
     const part = (label, p) => `${label}: ${p.tokens.toLocaleString('en-IN')} tokens, ${usd(p.cost)}`;
-    return [`Conversation cost for ${id}`, part('Total', c.total), part('Donor', c.donor), part('NGO admin', c.admin), part('Driver', c.driver),
+    return [`Conversation cost for ${id}`, part('Total', c.total), part('Donor', c.donor), part('NGO admin', c.admin), part('Driver', c.driver), ...(c.agent.tokens ? [part('Choosing hunger spot and driver', c.agent)] : []),
       ...(c.estimated ? [`Estimated from message length, because some messages were read without AI. Actual AI charge: ${usd(c.charged)}.`] : [])].join('\n');
   }
 
@@ -689,6 +777,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       if (o.notes !== null) addNote(o, `Admin decision (${a.title}): ${choice.label}.${note ? ` ${str(note, 500)}` : ''}`);
       if (e.type === 'spots') {
         setSpots(o, e.ids);
+        setOpp(o.id, { spot_by: BY.admin, choice_reason: null });
         if (o.status === 'Requested') assignVehicle(o.id);
         else { retime(o.id); const n = getOpp(o.id); sayAll(o, { donor: `${o.id}: your food is now going to ${n.spot_name}.`, driver: `${o.id}: deliver to ${n.spot_name} instead. The new address is on your job.${splitText(n)}` }); }
       } else if (e.type === 'vehicle') giveVehicle(o.id, e.id);
@@ -705,6 +794,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
     return tx(() => {
       const o = getOpp(id);
       need(o.status === 'Requested' && !openHolds(id).length, 'This can only be done before pickup, with no decision waiting.');
+      need(!o.choosing, 'The agent is choosing right now. Please wait a moment.');
       setOpp(id, { vehicle_id: null, driver_name: null, blocked: 0 });
       clearWaiting(id);
       if (o.vehicle_id) say('driver', o.vehicle_id, `${id} is being reassigned. Please wait for a new message.`, { opp: id });
@@ -786,6 +876,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
           options: [{ label: `Keep waiting for ${o.driver_name}`, effect: { type: 'continue' } }, ...other.map((v) => ({ label: `Give it to ${v.vehicle_number} (${v.driver})`, effect: { type: 'vehicle', id: v.id } }))],
         });
       }
+      for (const o of all('SELECT * FROM opportunities WHERE choosing IS NOT NULL AND choosing_at<?', now() - CHOOSING_MS)) finishChoice(o, { option: null, why: 'the app was interrupted' });
       for (const o of all("SELECT * FROM opportunities WHERE status IN ('Requested','In-Progress') AND blocked=0 AND safe_until<?", now())) raiseLate(o);
       if (now() - Number(one("SELECT v FROM meta WHERE k='last_weekly'").v) >= 7 * DAY) {
         run("UPDATE meta SET v=? WHERE k='last_weekly'", String(now()));
@@ -1342,7 +1433,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
       spots: all('SELECT * FROM hunger_spots ORDER BY rowid'),
       vehicles: all('SELECT id,vehicle_number,driver,phone,available,last_pincode, length(pass_hash)>0 AS has_password, created_by FROM vehicles ORDER BY id').map((v) => ({ ...v, busy: busy(v.id) })),
       distances: all('SELECT * FROM distances ORDER BY a,b'),
-      opportunities: all('SELECT * FROM opportunities ORDER BY n DESC').map((o) => ({ ...view(o), donor_id: o.donor_id, spot_people: o.spot_people, notes: o.notes, proof_status: o.proof_status, closure_reason: o.closure_reason, duplicate_of: o.duplicate_of, people_estimated: o.people_fed_estimated, food_now: available(JSON.parse(o.actual_count || o.estimated_count)), proof_missing: proofGaps(o), cost: costOf(o.id) })),
+      opportunities: all('SELECT * FROM opportunities ORDER BY n DESC').map((o) => ({ ...view(o), donor_id: o.donor_id, choosing: Boolean(o.choosing), spot_by: o.spot_by, driver_by: o.driver_by, choice_reason: o.choice_reason, spot_people: o.spot_people, notes: o.notes, proof_status: o.proof_status, closure_reason: o.closure_reason, duplicate_of: o.duplicate_of, people_estimated: o.people_fed_estimated, food_now: available(JSON.parse(o.actual_count || o.estimated_count)), proof_missing: proofGaps(o), cost: costOf(o.id) })),
       live: { jobs: jobLocations(all("SELECT * FROM opportunities WHERE status IN ('Requested','In-Progress')")), vehicles: Object.fromEntries(all('SELECT * FROM vehicles').map((v) => [v.id, position(v)]).filter(([, p]) => p)) },
       totals: totals(), messages: messagesFor('admin', 'admin'),
     };
@@ -1411,7 +1502,7 @@ export function createAgent({ db, clock, reader, rules, now = () => Date.now(), 
   return {
     registerDonor, donorSetPassword, tries, addTry, clearTries, allowPractice, login, session, logout, adminPassword, chat, tick, photo, version, donorState, driverState, adminState,
     submitRequest, answerDuplicate, acknowledge, pickup, deliver, saveDonor, setDonorStatus, donorSetupCode, saveSpot, setSpotStatus,
-    saveVehicle, driverSetupCode, driverSetPassword, saveDistance, decide, close, override, remove, rematch, costOf, totals, weeklyText, reportFor,
+    saveVehicle, driverSetupCode, driverSetPassword, saveDistance, decide, close, override, remove, rematch, settle, costOf, totals, weeklyText, reportFor,
     sendWeekly: () => sayAdmin(weeklyText()),
     shareLocation, stopLocation, safeTick, record: logs.record, signInProblem, logsView: logs.view, markChecked: logs.markChecked,
     report: (role, me, b) => tx(() => { const { ref, opp } = logs.report(role, me, b); say(role, me, `Your problem is with the NGO admin as ${ref}. The answer will appear here.`, { opp }); return { ref }; }),

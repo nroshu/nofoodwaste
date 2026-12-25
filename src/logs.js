@@ -74,7 +74,7 @@ export function createLogs({ one, all, quietRun, bump, now, mode, say, sayAdmin,
     const checks = [
       { name: 'App and database', ok: true, text: 'Working' },
       { name: 'Background checks', ok: Boolean(last && now() - last < 5 * 60000), text: last ? 'Last ran' : 'Not run yet', at: last },
-      { name: 'Reading messages', ok: !claude, text: mode === 'claude' ? (claude ? 'Claude failed for some messages, so text patterns were used' : 'Claude is connected') : 'Text patterns. Claude is not connected' },
+      { name: 'Reading messages', ok: !claude, text: mode === 'claude' ? (claude ? 'Claude failed at times, so the app used its own rules instead' : 'Claude is connected') : 'Text patterns. Claude is not connected' },
       { name: 'Errors in the last 24 hours', ok: !seen('Error'), text: String(seen('Error')) },
       { name: 'Open problems', ok: !c.open_problems, text: String(c.open_problems) },
     ];

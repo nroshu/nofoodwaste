@@ -5,7 +5,7 @@ let tab = 'approvals';
 const waiting = (x) => ['Requested', 'Pending', 'In-Progress'].includes(x.status);
 const table = (heads, rows) => h('div', { class: 'scroll card' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map((x) => h('th', { class: x.startsWith('#') ? 'num' : '' }, x.replace('#', ''))))), h('tbody', {}, rows)));
 const tr = (...cells) => h('tr', {}, cells.map((c) => (c?.num !== undefined ? h('td', { class: 'num' }, c.num) : h('td', {}, c ?? ''))));
-const tokens = (c) => h('ul', { class: 'tokens' }, [['Total', c.total], ['Donor', c.donor], ['Driver', c.driver], ['Admin', c.admin]].map(([k, v]) => h('li', {}, `${k}=${v.tokens}`)), c.estimated && h('li', { class: 'soft' }, 'Estimate'));
+const tokens = (c) => h('ul', { class: 'tokens' }, [['Total', c.total], ['Donor', c.donor], ['Driver', c.driver], ['Admin', c.admin], ...(c.agent.tokens ? [['Agent', c.agent]] : [])].map(([k, v]) => h('li', {}, `${k}=${v.tokens}`)), c.estimated && h('li', { class: 'soft' }, 'Estimate'));
 const addedBy = (x) => (x.created_by === 'agent' ? 'Agent' : 'Admin');
 const small = (label, onclick, cls = '') => h('button', { class: `small ${cls}`, onclick }, label);
 const place = (x) => h('span', {}, `${x.address}, ${x.pincode} `, safeLink(x.map_link, 'Map'));
@@ -34,6 +34,7 @@ function review(o, { act }) {
   const open = o.status !== 'Closed';
   const d = dialog(o.id, h('div', { class: 'row' }, tag(o.status), o.proof_status && tag(o.proof_status), o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting'), o.blocked && h('span', { class: 'tag Stopped' }, 'Do not deliver')),
     facts([['Donor', `${o.donor_name} (${o.donor_id})`], ['Pickup', o.pickup_location], ['Hunger spot', o.spot_name ? `${o.spot_name}, ${o.spot_people} people` : 'Not decided'], ['Vehicle', o.driver_name ? `${o.vehicle_number}, ${o.driver_name}` : 'Not assigned'],
+      ['Hunger spot chosen by', o.spot_by], ['Driver chosen by', o.driver_by], ['About the choice', o.choice_reason],
       ['Estimated', itemText(o.estimated)], ['Actual', itemText(o.actual)], ['Ready by', fmt(o.ready_by)], ['Safe until', fmt(o.safe_until)], ['Picked up', fmt(o.pickedup_at)], ['Delivered', fmt(o.delivered_at)], ['Same as', o.duplicate_of], ['Closure reason', o.closure_reason], ['Notes', o.notes && h('span', { class: 'pre' }, o.notes)]]),
     photoRow(o.photos),
     open && h('section', { class: 'card' }, h('h3', {}, 'Close'), missing.length ? h('p', { class: 'note' }, `Proof is missing: ${missing.join(', ')}. A reason is needed, and this won't count in the confirmed totals.`) : h('p', {}, 'All proof is on record.'),
@@ -111,7 +112,7 @@ const views = {
     if (r.status === 'duplicate') throw new Error(`This looks the same as ${r.of}. The donor has been left a question to confirm whether it is a new batch.`);
     d.close();
   }, [select('Donor', 'donor_id', s.donors.filter((x) => x.status === 'Approved').map((x) => [x.id, `${x.name} (${x.id})`]))])); } }, 'Add a request')),
-  s.opportunities.length ? table(['ID', 'Status', 'Donor', 'Food', 'Hunger spot', 'Vehicle', 'Safe until', 'Token usage', ''], s.opportunities.map((o) => tr(o.id, h('span', {}, tag(o.status), ' ', o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting')), o.donor_name, itemText(o.actual || o.estimated), o.spot_name || 'Not decided', vehicleCell(o, s.live.jobs[o.id]), fmt(o.safe_until), tokens(o.cost), small('Open', () => review(o, t))))) : h('section', { class: 'card' }, h('p', {}, 'No food requests yet.'))],
+  s.opportunities.length ? table(['ID', 'Status', 'Donor', 'Food', 'Hunger spot', 'Vehicle', 'Safe until', 'Token usage', ''], s.opportunities.map((o) => tr(o.id, h('span', {}, tag(o.status), ' ', o.waiting && h('span', { class: 'tag Waiting' }, 'Decision waiting')), o.donor_name, itemText(o.actual || o.estimated), o.choosing ? 'Choosing now' : o.spot_name || 'Not decided', vehicleCell(o, s.live.jobs[o.id]), fmt(o.safe_until), tokens(o.cost), small('Open', () => review(o, t))))) : h('section', { class: 'card' }, h('p', {}, 'No food requests yet.'))],
   donors: (s, t) => [h('div', { class: 'row' }, h('p', { class: 'soft grow' }, 'Passwords are never shown. A setup code lets a donor choose their own.'), h('button', { onclick: () => editDonor({}, t.act) }, 'Add a donor')),
     table(['ID', 'Name', 'Address', 'Contact', 'Status', 'Added by', 'Password', ''], s.donors.map((x) => tr(x.id, x.name, place(x), [x.contact_name, x.phone].filter(Boolean).join(', '), tag(x.status), addedBy(x), x.has_password ? 'Set' : 'Not set', h('div', { class: 'row' }, small('Edit', () => editDonor(x, t.act)), small('Setup code', () => setupCode(x, 'donor-code', t.act)),
       x.status === 'Approved' ? small('Suspend', () => t.tryAct('donor-status', { id: x.id, status: 'Requested' }), 'danger') : small('Approve', () => t.tryAct('donor-status', { id: x.id, status: 'Approved' }))))))],
@@ -124,8 +125,8 @@ const views = {
   table(['From', 'To', '#Km', 'Source'], s.distances.map((x) => tr(x.a, x.b, { num: x.km }, x.source)))],
   costs(s) {
     const cell = (c) => ({ num: `${c.tokens} · ${usd(c.cost)}` });
-    return [h('section', { class: 'card' }, h('p', {}, s.reader === 'claude' ? 'Tokens and costs come from each Claude reply. A message that Claude could not read is estimated from its length.' : 'Claude is not connected, so nothing is charged. These are estimates from message length at the configured prices.'), h('p', { class: 'soft' }, 'Only chat messages use tokens. Buttons and forms do not.')),
-      s.opportunities.length ? table(['ID', 'Status', '#Total', '#Donor', '#NGO admin', '#Driver', ''], s.opportunities.map((o) => tr(o.id, tag(o.status), cell(o.cost.total), cell(o.cost.donor), cell(o.cost.admin), cell(o.cost.driver), o.cost.estimated ? 'Estimate' : ''))) : null].filter(Boolean);
+    return [h('section', { class: 'card' }, h('p', {}, s.reader === 'claude' ? 'Tokens and costs come from each Claude reply. A message that Claude could not read is estimated from its length.' : 'Claude is not connected, so nothing is charged. These are estimates from message length at the configured prices.'), h('p', { class: 'soft' }, 'Chat messages use tokens. With Claude connected, so does choosing a hunger spot and driver, shown under Agent.')),
+      s.opportunities.length ? table(['ID', 'Status', '#Total', '#Donor', '#NGO admin', '#Driver', '#Agent', ''], s.opportunities.map((o) => tr(o.id, tag(o.status), cell(o.cost.total), cell(o.cost.donor), cell(o.cost.admin), cell(o.cost.driver), cell(o.cost.agent), o.cost.estimated ? 'Estimate' : ''))) : null].filter(Boolean);
   },
   account: (s, t) => [h('section', { class: 'card' }, h('h3', {}, 'Change password'), form([h('div', { class: 'fields' }, field('Current password', 'current', { type: 'password', required: true, autocomplete: 'current-password' }), field('New password, at least 10 characters', 'password', { type: 'password', required: true, minLength: 10, autocomplete: 'new-password' }))], 'Change password', (f) => t.act('password', f)))],
 };

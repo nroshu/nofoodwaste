@@ -40,7 +40,14 @@ Without a key, the agent reads chat messages with simple text patterns, and the 
 
 If Claude stops or its credit runs out, the app keeps working: after at most 15 seconds it reads the message with text patterns, then tries Claude again a minute later. The reason is on the admin's **Logs** tab. While this lasts, simple wording works best. The buttons and forms never need Claude.
 
-Claude only turns a message into fields. The rules, sums and approvals are always done by the code in `src/`.
+With a key, Claude does two jobs:
+
+- **Reading messages:** it turns a chat message into fields.
+- **Choosing the hunger spot and driver:** the rules first list the choices that are allowed and can arrive in time. Claude picks one and gives a short reason, and the rules check the pick again. If Claude stops, is slow, runs out of credit or picks something that is not allowed, the fixed rules choose instead.
+
+For the choice, Claude gets record numbers, amounts, distances and times, but no names, addresses or phone numbers. An opportunity shows who chose and why to the NGO admin only. When the amount is far too much or too little for the nearest hunger spot, the NGO admin still approves the place. To leave every choice to the fixed rules, set `claude_chooses` to `false` in `config.json`.
+
+Safety checks, sums and approvals are always done by the code in `src/`.
 
 ## Your data
 
@@ -76,7 +83,7 @@ The **Speak** button in the chat turns spoken English into text in the message b
 
 A driver can choose **Share my live location** on their page. The browser then sends the vehicle's position about every 30 seconds.
 
-- **Choosing a vehicle:** the nearest free vehicle that can deliver in time is chosen. A live location is used if there is one from the last 10 minutes, otherwise the last known pincode.
+- **Choosing a vehicle:** the nearest free vehicle that can deliver in time is chosen, unless Claude is connected and chooses another that can. A live location is used if there is one from the last 10 minutes, otherwise the last known pincode.
 - **Times:** each new position updates the expected pickup and drop times. They use a straight line plus 40% and the average speed in `config.json`, not traffic or real roads.
 - **Who sees it:** the NGO admin, and the donor only while that vehicle is on their pickup. Only the latest position is kept. It is deleted when the driver stops sharing or signs out, or after a day.
 - **Limit:** a web page can only send a location while it is open and the phone is awake.
