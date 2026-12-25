@@ -175,4 +175,15 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       }
     }),
   ]);
+
+  await t.test('Claude goes silent: the chat still answers, and the admin sees why', { timeout: 40e3 }, async () => {
+    const start = Date.now();
+    assert.equal((await admin('chat', { text: 'which drivers are free OUTAGE-TEST' })).code, 200);
+    const waited = Date.now() - start;
+    assert.ok(waited > 10e3 && waited < 20e3, `waited ${waited} ms`);
+    const again = Date.now();
+    assert.equal((await admin('chat', { text: 'which drivers are free' })).code, 200);
+    assert.ok(Date.now() - again < 3000);
+    assert.ok((await admin('logs', {})).logs.some((l) => l.source === 'Claude' && /did not answer in time/.test(l.message)));
+  });
 });

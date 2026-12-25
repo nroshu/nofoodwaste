@@ -38,6 +38,8 @@ Without a key, the agent reads chat messages with simple text patterns, and the 
 2. Add your API key to `.env`.
 3. Restart. The model and prices are in `config.json`.
 
+If Claude stops or its credit runs out, the app keeps working: after at most 15 seconds it reads the message with text patterns, then tries Claude again a minute later. The reason is on the admin's **Logs** tab. While this lasts, simple wording works best. The buttons and forms never need Claude.
+
 Claude only turns a message into fields. The rules, sums and approvals are always done by the code in `src/`.
 
 ## Your data

@@ -12,6 +12,7 @@ export async function fakeClaude({ now = Date.now } = {}) {
     seen.push({ url: req.url, beta: req.headers['anthropic-beta'], body });
     const role = /The sender is a (\w+)/.exec(body.system)[1];
     const text = /<message>\n([\s\S]*)\n<\/message>/.exec(body.messages[0].content)[1];
+    if (text.includes('OUTAGE-TEST')) return; // Claude goes silent
     const asked = /asked for: (\w+)\. Details so far/.exec(body.messages[0].content);
     const adding = asked && { asked: asked[1] };
     const count = /what is counted so far: (\{.*\})/.exec(body.messages[0].content);
