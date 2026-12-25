@@ -82,7 +82,7 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       }
     }),
 
-    t.test('admin adds a donor and a hunger spot by chat', async () => {
+    t.test('admin adds a donor, a hunger spot and a driver, and asks about records, by chat', async () => {
       const say = async (text) => assert.equal((await admin('chat', { text })).code, 200);
       for (const x of ['add a donor', 'Chat Kitchen', '1 A Street 500034', 'skip', 'skip', 'skip', 'yes']) await say(x);
       for (const x of ['add a hunger spot', 'Chat Shelter', '2 B Street 500072', '40', 'A Person, 98000 00001', 'skip', 'yes']) await say(x);
@@ -91,6 +91,13 @@ test('Cloudflare version', { concurrency: true }, async (t) => {
       const spot = s.spots.find((x) => x.name === 'Chat Shelter');
       assert.deepEqual([spot.people, spot.pincode, spot.phone, spot.status], [40, '500072', '98000 00001', 'Requested']);
       assert.deepEqual([s.donors[0].created_by, s.donors.find((x) => x.name === 'Chat Kitchen').created_by, s.spots[0].created_by, spot.created_by, s.vehicles[0].created_by], ['admin', 'agent', 'admin', 'agent', 'admin']);
+
+      await say('phone of the driver of TS00ZZ1003');
+      await say('which hunger spots are approved');
+      for (const x of ['add driver Ravi Kumar with vehicle TS00ZZ1234 phone 9800001234', 'skip', 'yes', 'yes']) await say(x);
+      const s2 = await admin('state'), texts = s2.messages.map((m) => m.text);
+      assert.deepEqual(s2.vehicles.filter((v) => v.created_by === 'agent').map((v) => [v.vehicle_number, v.driver, v.available]), [['TS00ZZ1234', 'Ravi Kumar', 1]]);
+      assert.ok(texts.some((x) => x.includes('Phone: 9800001003')) && texts.some((x) => /hunger spots\. Status is Approved/.test(x)));
     }),
 
     t.test('drivers have dummy phone numbers', async () => {

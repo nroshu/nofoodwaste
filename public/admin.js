@@ -105,6 +105,7 @@ start({
       if (latest?.id === a.id) t.tryAct('chat', { text: a.text }); else dialog('Already answered', h('p', {}, 'That question is no longer waiting. Please use the latest message.'));
     }
     if (a.type === 'donor-code') { const d = s.donors.find((x) => x.id === a.id); if (d) setupCode(d, 'donor-code', t.act); }
+    if (a.type === 'driver-code') { const v = s.vehicles.find((x) => x.id === a.id); if (v) setupCode(v, 'driver-code', t.act); }
     if (a.type === 'donor-status') t.tryAct('donor-status', { id: a.id, status: a.status });
     if (a.type === 'spot-status') t.tryAct('spot-status', { id: a.id, status: a.status });
   },

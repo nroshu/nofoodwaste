@@ -137,12 +137,89 @@ test('admin adds donors and hunger spots by chat', async () => {
   w.close();
 });
 
+test('admin can ask about any record, and nobody else can', async () => {
+  const w = await world();
+  const d = await w.donor('DN3');
+  await d('request', food(30));
+  const o = await w.opp('OPP0001');
+  const ask = async (text, about) => { assert.equal((await w.admin('chat', { text, about })).code, 200); return (await w.admin('state')).messages.at(-1); };
+  const has = async (q, ...parts) => { const { text } = await ask(q); for (const p of parts) assert.ok(p instanceof RegExp ? p.test(text) : text.includes(p), `${q} -> ${text}`); };
+  await has('Which donors are approved?', /^4 of 5 donors\. Status is Approved:/, 'Taj Deccan (DN2)');
+  await has('which donors are pending', /^1 of 5 donors/, 'DN4');
+  await has('phone of DN4', 'DLF Food Court (DN4)\nPhone: Not given');
+  await has('is Taj Deccan approved?', /^Taj Deccan \(DN2\)\nStatus: Approved$/);
+  await has('hunger spots in Kukatpally with at least 50 people', /^1 of 5 hunger spots/, 'HSP5');
+  await has('total people in approved hunger spots', 'Total people to be fed: 120');
+  await has('which hunger spot needs the most people', /^Secunderabad Railway Area/);
+  await has('which drivers are available for pickups', /^4 of 5 drivers\. Availability is Free/);
+  await has('phone of the driver for OPP0001', o.driver_name, /^Phone: 980000\d{4}$/m);
+  await has('opportunities created today', /^1 of 1 opportunity/);
+  await has('opportunities from Apollo Hospitals', /^OPP0001 for Apollo Hospitals/);
+  await has('opportunities delivered today', /^No opportunities match/);
+  await has('how far is DN1 from HSP3', /: 6 km\./);
+  await has('phone of Foo Bar', /can't find "Foo Bar"/);
+  await has('phone of DN99', 'DN99 is not on record.');
+  await has('drivers in Banjara Hills', /last known pincode/);
+  await has('What is the cricket score?', /only help with food rescue/);
+  assert.match((await ask('who is the driver?', 'OPP0001')).text, new RegExp(o.driver_name));
+  const secret = (await ask('what is the password of DN3')).text;
+  assert.match(secret, /Password: Set\nI can only say whether/);
+  for (const t of ['donors', 'vehicles', 'admins']) for (const { pass_hash } of w.db.prepare(`SELECT pass_hash FROM ${t}`).all()) if (pass_hash) assert.ok(!secret.includes(pass_hash));
+  const v = await w.driverOf(o);
+  for (const who of [d, v]) for (const text of ['phone of DN4', 'list all donors', 'tell me about Taj Deccan']) {
+    await who('chat', { text });
+    assert.doesNotMatch((await who('state')).messages.at(-1).text, /DLF|Taj Deccan|DN4/);
+  }
+  for (const [t, i] of [['status', 'status'], ['status OPP0001', 'status'], ['weekly summary', 'summary'], ['what is pending', 'pending'], ['total people fed this week', 'summary'], ['add phone number for driver Ravi', 'query'], ['did the agent add any donors?', 'query']]) assert.equal(readWithPatterns({ role: 'admin', text: t, now: NOON }).intent, i, t);
+  w.close();
+});
+
+test('admin adds a driver by chat', async () => {
+  const w = await world();
+  const say = async (text) => { assert.equal((await w.admin('chat', { text })).code, 200); const s = await w.admin('state'); return { ...s.messages.at(-1), s }; };
+  assert.match((await say('add a driver')).text, /complete vehicle number/);
+  assert.match((await say('TS00ZZ1001')).text, /already on record/);
+  assert.match((await say('ts 00 zz 1234')).text, /driver's name/);
+  assert.match((await say('Ravi Kumar, 98000 11111')).text, /pincode/);
+  assert.match((await say('which drivers are free?')).text, /^5 of 5 drivers[^]*still adding a driver[^]*pincode/, 'a question does not lose the driver');
+  let r = await say('skip');
+  assert.deepEqual(r.actions.map((x) => x.text), ['yes', 'no', 'cancel']);
+  assert.match((await say('maybe')).text, /yes or no/);
+  r = await say('no');
+  assert.match(r.text, /Vehicle number: TS00ZZ1234\nDriver name: Ravi Kumar\nPhone: 98000 11111\nLast known pincode: Not given\nAvailable for pickups: No/);
+  assert.equal(r.s.vehicles.length, 5, 'nothing is saved before the admin confirms');
+  await say('change available to yes');
+  r = await say('yes');
+  const v = r.s.vehicles.at(-1);
+  assert.deepEqual([v.vehicle_number, v.driver, v.phone, v.available, v.created_by, v.has_password], ['TS00ZZ1234', 'Ravi Kumar', '98000 11111', 1, 'agent', 0]);
+  assert.deepEqual(r.actions.map((x) => [x.type, x.id]), [['driver-code', v.id]]);
+  const { code } = await w.admin('driver-code', { id: v.id });
+  assert.ok(!JSON.stringify(r.s.messages).includes(code));
+  const p = w.person('driver');
+  assert.equal((await p('set-password', { vehicle_number: 'TS00ZZ1234', code, password: 'test-pass-1' })).code, 200);
+
+  r = await say('add driver Sunil Rao with vehicle TS00ZZ5678 phone 98000 33333, pincode 500034');
+  assert.match(r.text, /available for pickups now/);
+  await say('yes');
+  await w.admin('vehicle-save', { vehicle_number: 'TS00ZZ5678', driver: 'Someone', available: true });
+  assert.match((await say('yes')).text, /already on record/, 'added on the form in the meantime');
+  await say('TS00ZZ5679');
+  assert.equal((await say('yes')).s.vehicles.at(-1).last_pincode, '500034');
+  w.close();
+});
+
 test('with Claude connected, the admin can still add places by chat', async (t) => {
   const fake = await fakeClaude({ now: () => NOON });
   t.after(() => fake.close());
   const w = await world({ client: new Anthropic({ apiKey: 'not-a-real-key', baseURL: fake.url }) });
-  for (const text of ['add a donor', 'Test Kitchen', '1 A Street 500034', 'skip', 'skip', 'skip', 'yes']) assert.equal((await w.admin('chat', { text })).code, 200);
+  for (const text of ['add a donor', 'Test Kitchen', '1 A Street 500034', 'skip', 'skip', 'skip', 'yes', 'add a driver', 'TS00ZZ1234', 'Ravi Kumar', 'skip', 'skip', 'yes', 'yes']) assert.equal((await w.admin('chat', { text })).code, 200);
   assert.equal((await w.admin('state')).donors.at(-1).name, 'Test Kitchen');
+  assert.equal((await w.admin('state')).vehicles.at(-1).driver, 'Ravi Kumar');
+  for (const [q, re] of [['phone of DN4', /DLF Food Court \(DN4\)\nPhone/], ['which donors are approved', /^4 of 6 donors/], ['how far is DN1 from HSP3', /6 km/]]) {
+    await w.admin('chat', { text: q });
+    assert.match((await w.admin('state')).messages.at(-1).text, re);
+  }
+  assert.ok(!JSON.stringify(fake.seen).includes('DLF Food Court'), 'no records are sent to Claude');
   const schema = JSON.stringify(fake.seen[0].body.output_config.format.schema);
   assert.ok(schema.split('anyOf').length - 1 <= 16, 'within the API limit on optional fields');
   assert.match(fake.seen[1].body.messages[0].content, /asked for: name/);

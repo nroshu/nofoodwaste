@@ -16,7 +16,9 @@ One agent, three pages. Each has its own sign-in, a chat box, and buttons for th
 
 Donors DN1 to DN5 are starting records without passwords. On the admin page, open Donors and choose **Setup code**. The donor uses the code once to choose a password. New donors choose a password when they register.
 
-You can also add donors and hunger spots by chatting with the agent on the admin page. Say "add a donor" or "add a hunger spot". It asks for what it needs, shows a summary, and saves only after you confirm. New records still need your approval. The tables show who added each record: the agent, by chat, or the admin. Starting records and donors who registered themselves count as admin.
+You can ask the agent on the admin page about any record: "phone of DN4", "which drivers are free", "hunger spots in Kukatpally for more than 50 people", "opportunities delivered today", "distance from DN1 to HSP3". The answer shows the conditions it used. It only reads, and it never shows passwords.
+
+You can also add donors, hunger spots and drivers by chatting with the agent on the admin page. Say "add a donor", "add a hunger spot" or "add a driver". It asks for what it needs, shows a summary, and saves only after you confirm. New donors and hunger spots still need your approval. The tables show who added each record: the agent, by chat, or the admin. Starting records and donors who registered themselves count as admin.
 
 Drivers work the same way: open Vehicles and drivers and choose **Setup code**. On the Driver page, the driver chooses **I have a setup code** and sets a password. Codes work once, for 24 hours. Adding a vehicle, or changing a driver's name, also gives a code, and a name change stops the old driver's password.
 

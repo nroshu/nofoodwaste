@@ -2,14 +2,15 @@
 // With ANTHROPIC_API_KEY set, Claude reads the message. Without it, simple text patterns do.
 
 import { createClock } from './clock.js';
+import { readQuestion, ASKING, TABLES, FIELD_NAMES, OPS } from './lookup.js';
 
 export const INTENTS = {
   donor: ['request', 'status', 'yes', 'no', 'help', 'other'],
   driver: ['ack', 'pickup', 'deliver', 'status', 'help', 'other'],
-  admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'add_donor', 'add_spot', 'answer', 'skip', 'change', 'yes', 'cancel', 'help', 'other'],
+  admin: ['pending', 'status', 'approve', 'close', 'cost', 'summary', 'query', 'add_donor', 'add_spot', 'add_vehicle', 'answer', 'skip', 'change', 'yes', 'cancel', 'help', 'other'],
 };
 
-const EMPTY = { items: [], servings: null, ready_by: null, safe_until: null, pickup_location: null, opportunity_id: null, target_id: null, reason: null, place: {}, field: null };
+const EMPTY = { items: [], servings: null, ready_by: null, safe_until: null, pickup_location: null, opportunity_id: null, target_id: null, reason: null, place: {}, field: null, query: null };
 
 const UNIT_WORDS = {
   KG: 'kgs?|kilos?|kilograms?', G: 'g|gms?|grams?', Pieces: 'pieces?|pcs|nos', Plates: 'plates?', Packets: 'packets?|packs?',
@@ -33,14 +34,16 @@ function toTime(m, nowMs, clock) {
   return clock.at(nowMs, hour, min, m[1] || m[5] ? 1 : 0);
 }
 
-// ---------- adding a donor or hunger spot by chat ----------
+// ---------- adding a donor, hunger spot or driver by chat ----------
 const LABELS = {
   name: 'name', address: 'address', pincode: 'pin\\s?code|pin', people: 'number of people|people to be fed|people|capacity',
   contact_name: 'contact person|contact name|contact', phone: 'phone number|phone|mobile number|mobile', map_link: 'google maps? link|maps? link|map',
+  vehicle_number: 'vehicle number|vehicle no|registration number|vehicle', driver: 'driver name|driver', last_pincode: 'last known pincode|last pincode', available: 'available|availability',
 };
 const LABEL_RE = Object.values(LABELS).join('|');
 const labelOf = (w) => Object.keys(LABELS).find((k) => new RegExp(`^(?:${LABELS[k]})$`, 'i').test(w));
 const PHONE = /\+?\d[\d\s-]{7,15}\d/;
+const PLATE = /\b[A-Z]{2}[\s-]?\d{1,2}[\s-]?[A-Z]{0,3}[\s-]?\d{4}\b/i;
 const tidy = (s) => s.replace(/\s+/g, ' ').replace(/^[\s,;:.-]+|[\s,;:-]+$/g, '');
 
 /** Splits one answer into fields: an address may carry its pincode, and a contact their phone number. */
@@ -52,14 +55,29 @@ function readField(field, value) {
   if (field === 'address') {
     const code = /(?:\bpin\s?code\b\s*[:=]?\s*)?\b(\d{6}|\d{3} \d{3})\b(?!.*\b\d{6}\b)/i.exec(v);
     if (code) { out.pincode = code[1].replace(' ', ''); v = v.replace(code[0], ' '); }
-  } else if (field === 'contact_name') {
+  } else if (field === 'vehicle_number') {
+    const plate = PLATE.exec(v);
+    if (plate) return { ...readDriver(v.replace(plate[0], ' ')), vehicle_number: plate[0] };
+  } else if (field === 'available') {
+    v = /^(?:no|nope|not|n|unavailable|busy|false)\b/i.test(v) ? 'no' : /^(?:yes|yeah|yep|y|ok|available|free|now|true)\b/i.test(v) ? 'yes' : v;
+  } else if (field === 'contact_name' || field === 'driver') {
     const phone = PHONE.exec(v);
     if (phone) { out.phone = tidy(phone[0]); v = v.replace(phone[0], ' '); }
-  } else if (field === 'pincode') v = v.replace(/^(\d{3}) (\d{3})$/, '$1$2');
+  } else if (field === 'pincode' || field === 'last_pincode') v = v.replace(/^(\d{3}) (\d{3})$/, '$1$2');
   else if (field === 'people') v = /\d+(?:\.\d+)?/.exec(v.replace(/(\d),(?=\d{3}\b)/g, '$1'))?.[0] ?? v;
   else if (field === 'map_link' && url) v = url[0];
   v = field === 'map_link' ? v.trim() : tidy(v);
   if (v) out[field] = v;
+  return out;
+}
+/** What comes with a vehicle number: "driver Ravi Kumar, phone 98000 00001, pincode 500034" */
+function readDriver(text) {
+  const out = {};
+  let t = text;
+  const cut = (re, f) => { const m = re.exec(t); if (m) { out[f] = tidy(m[1]); t = t.replace(m[0], ' '); } };
+  cut(/(?:\b(?:last\s+(?:known\s+)?)?pin\s?code\s*[:=]?\s*)?\b(\d{6})\b(?![\s-]?\d)/i, 'last_pincode');
+  cut(/(\+?\d[\d\s-]{7,15}\d)/, 'phone');
+  cut(/(?:\b(?:driver|name|called|named|is)\s+|^[\s,:-]*)(?!(?:driver|vehicle|with|phone|and|name|called|named|is|number)\b)([A-Z][\w.']*(?:\s+[A-Z][\w.']*)*)/, 'driver');
   return out;
 }
 /** "name: Asha Home, address: 1 Main Road 500034" */
@@ -69,10 +87,17 @@ function readLabelled(t) {
   marks.forEach((m, i) => Object.assign(out, readField(labelOf(m[1]), t.slice(m.index + m[0].length, marks[i + 1]?.index))));
   return out;
 }
-const ADD = /\b(?:add|create|register|enter|set\s?up|onboard)\b[^.:\n]{0,25}?\b(donor|hunger\s?spot)s?\b|^\s*new\s+(donor|hunger\s?spot)\b(?!\s*(?:registration|request)|s)/i;
+const ADD = /\b(?:add|create|register|enter|set\s?up|onboard)\b[^.:\n]{0,25}?\b(donor|hunger\s?spot|driver|vehicle)s?\b|^\s*new\s+(donor|hunger\s?spot|driver|vehicle)\b(?!\s*(?:registration|request)|s)/i;
 function readAdd(t) {
   const m = ADD.exec(t);
-  if (!m) return null;
+  if (!m || /^\s*(?:which|who|did|has|have|is|are|was|were|when|where|how many|show|list)\b/i.test(t)) return null; // a question about records
+  if (/\b(?:phone|address|pin\s?code|map|contact|number|distance|password|code)\b/i.test(m[0])) return null; // a detail of a record, not a new one
+  if (/driver|vehicle/i.test(m[1] || m[2])) {
+    const rest = t.slice(m.index + m[0].length);
+    const marked = readLabelled(rest.replace(/^\s*(?:with|,|:|-)\s*/i, ''));
+    const plate = PLATE.exec(rest);
+    return { intent: 'add_vehicle', place: Object.keys(marked).length ? marked : { ...readDriver(plate ? rest.replace(plate[0], ' ') : rest), ...(plate && { vehicle_number: plate[0] }) } };
+  }
   let rest = t.slice(m.index + m[0].length).replace(/^\s+locations?\b/i, '');
   const place = readLabelled(rest.replace(/^\s*(?:with|,|:|-)\s*/i, ''));
   if (!Object.keys(place).length) {
@@ -90,7 +115,7 @@ function readAdd(t) {
 const COMMAND = /^\s*(?:help|pending|summary|weekly summary|status|costs?|what(?:'s| is) (?:pending|waiting)(?: for me)?|(?:what is the )?(?:status|cost|close|approve)(?: of)?\s+(?:opp|dn|hsp)[-\s]?\d+)\s*[?.!]*\s*$/i;
 function readAnswer(t, asked) {
   if (/^\s*(?:please\s+)?(?:cancel|stop|forget it|never\s?mind)(?:\s+(?:it|this|that))?\s*[.!]*\s*$/i.test(t)) return { intent: 'cancel' };
-  if (COMMAND.test(t)) return null;
+  if (COMMAND.test(t) || (ASKING.test(t) && !/^\s*is\b/i.test(t) && readQuestion(t, { now: 0, clock: createClock() })?.table)) return null; // a question about the records
   const add = /^\s*(?:please\s+)?(?:add|create|register|new)\b/i.test(t) && readAdd(t);
   if (add) return add;
   const change = new RegExp(`^\\s*(?:please\\s+)?(?:change|correct|edit|update|fix)\\s+(?:the\\s+)?(${LABEL_RE})\\b\\s*(?:to\\b|is\\b|[:=])?\\s*(.*)$`, 'is').exec(t);
@@ -101,11 +126,12 @@ function readAnswer(t, asked) {
     if (/^\s*(?:yes|yeah|yep|ok|okay|save|create|confirm|correct|go ahead|looks good)\b[^\d]{0,30}$/i.test(t)) return { intent: 'yes' };
     return { intent: 'change' };
   }
+  if (asked === 'available' && !/^\s*skip\b/i.test(t)) return { intent: 'answer', place: readField(asked, t) };
   if (/^\s*(?:skip|none|no|nil|n\/?a|-|not (?:known|available|sure)|(?:i )?(?:don'?t|do not) (?:know|have)(?: (?:it|one|that))?)\s*[.!]*\s*$/i.test(t)) return { intent: 'skip' };
   return { intent: 'answer', place: readField(asked, t) };
 }
 
-/** adding: what the agent is waiting for when the admin is adding a donor or hunger spot, as { asked }. */
+/** adding: what the agent is waiting for when the admin is adding a record, as { asked }. */
 export function readWithPatterns({ role, text, now, clock = createClock(), adding = null }) {
   const out = { ...EMPTY, intent: 'other', items: [] };
   const t = text.trim();
@@ -161,10 +187,14 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
     else if (has(/\b(status|where|address|job|assigned|next|map|location)\b/i)) out.intent = 'status';
     else if (has(greeting)) out.intent = 'help';
   } else {
-    if (has(/\bclose\b/i)) out.intent = 'close';
+    const q = readQuestion(t, { now, clock });
+    const statusOnly = (opp || /^\s*(?:(?:what(?:'s| is)|show|give me)\s+)?(?:the\s+)?(?:current\s+)?status(?:\s+update)?\s*[?.!]*\s*$/i.test(t)) && !q?.table && (q?.fields || []).every((f) => f === 'status');
+    if (has(/^\s*what (?:can|do) you do\b/i)) out.intent = 'help';
+    else if (has(/\bclose\b/i)) out.intent = 'close';
     else if (has(/\b(cost|usage|tokens?|spend)\b/i)) out.intent = 'cost';
     else if (has(/\bapprove\b/i)) out.intent = 'approve';
-    else if (has(/\b(pending|waiting|approvals?|inbox|to do)\b/i)) out.intent = 'pending';
+    else if (has(/\b(waiting|approvals?|inbox|to do)\b/i) || (!q?.table && has(/\bpending\b/i))) out.intent = 'pending';
+    else if (q && (q.table || opp || !has(/\bpeople fed\b/i)) && !statusOnly) { out.intent = 'query'; out.query = q; }
     else if (has(/\b(summary|totals?|weekly|report|rescued|people fed)\b/i)) out.intent = 'summary';
     else if (opp || has(/\b(status|track|open|deliver(y|ies)|opportunit(y|ies)|list)\b/i)) out.intent = 'status';
     else if (has(greeting)) out.intent = 'help';
@@ -174,12 +204,20 @@ export function readWithPatterns({ role, text, now, clock = createClock(), addin
 
 const nullable = (type) => ({ anyOf: [{ type }, { type: 'null' }] });
 const adminSchema = {
-  type: 'object', additionalProperties: false, required: ['intent', 'opportunity_id', 'target_id', 'reason', 'place'],
+  type: 'object', additionalProperties: false, required: ['intent', 'opportunity_id', 'target_id', 'reason', 'place', 'query'],
   properties: {
     intent: { type: 'string', enum: INTENTS.admin }, opportunity_id: nullable('string'), target_id: nullable('string'), reason: nullable('string'),
     place: {
-      type: 'object', additionalProperties: false, required: ['name', 'address', 'pincode', 'people', 'contact_name', 'phone', 'map_link'],
-      properties: { name: nullable('string'), address: nullable('string'), pincode: nullable('string'), people: nullable('number'), contact_name: nullable('string'), phone: nullable('string'), map_link: nullable('string') },
+      type: 'object', additionalProperties: false, required: ['name', 'address', 'pincode', 'people', 'contact_name', 'phone', 'map_link', 'vehicle_number', 'driver', 'last_pincode', 'available'],
+      properties: { name: nullable('string'), address: nullable('string'), pincode: nullable('string'), people: nullable('number'), contact_name: nullable('string'), phone: nullable('string'), map_link: nullable('string'), vehicle_number: nullable('string'), driver: nullable('string'), last_pincode: nullable('string'), available: nullable('boolean') },
+    },
+    query: {
+      type: 'object', additionalProperties: false, required: ['table', 'fields', 'filters', 'mention', 'order'],
+      properties: {
+        table: { type: 'string', enum: ['none', ...Object.keys(TABLES)] }, fields: { type: 'array', items: { type: 'string', enum: FIELD_NAMES } },
+        filters: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['field', 'op', 'value'], properties: { field: { type: 'string', enum: FIELD_NAMES }, op: { type: 'string', enum: OPS }, value: { type: 'string' } } } },
+        mention: nullable('string'), order: { type: 'string', enum: ['none', 'most', 'least'] },
+      },
     },
   },
 };
@@ -206,7 +244,10 @@ const schemaFor = (role) => (role === 'admin' ? adminSchema : {
 const ROLE_HELP = {
   donor: 'request = giving details of surplus food to rescue (including answers that fill in missing details); status = asking about their requests; yes/no = answering whether this is a new batch.',
   driver: 'ack = accepting the assigned job; pickup = food collected; deliver = food handed over; status = asking about the job.',
-  admin: 'pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary; add_donor / add_spot = starting to add a new donor or hunger spot. Only while the agent is adding one: answer = giving any of its details, or a corrected detail; skip = they do not have the detail asked for; change = something is wrong but not what the new value is; yes = confirming the summary; cancel = stop adding it. "place" holds the details of the donor or hunger spot being added, with the 6-digit pincode kept out of the address; use null for anything not stated.',
+  admin: `pending = what is waiting for approval; status = asking about opportunities; approve = approving a donor (DN..) or hunger spot (HSP..); close = closing an opportunity; cost = token usage or cost; summary = totals or weekly summary; query = asking what the records say about donors, hunger spots, drivers and vehicles, opportunities or distances (use status only for the general progress of opportunities); add_donor / add_spot / add_vehicle = starting to add a new donor, hunger spot, or driver with their vehicle. Only while the agent is adding one: answer = giving any of its details, or a corrected detail; skip = they do not have the detail asked for; change = something is wrong but not what the new value is; yes = confirming the summary; cancel = stop adding it. "place" holds the details of the record being added, with the 6-digit pincode kept out of the address; for a driver use vehicle_number, driver (their name), phone, last_pincode and available (true or false, including when they answer yes or no to whether the driver is available); use null for anything not stated.
+"query" is used only for the query intent; otherwise use table "none", empty lists, mention null and order "none". table = the records asked about. fields = the details asked for, empty if none in particular. filters = the conditions stated, each on a field of that table; value is "" for missing and present. mention = the name, ID or vehicle number of a particular record, or for distances the two places. order = most or least for the hunger spots with the most or fewest people, or the latest or oldest opportunity.
+${Object.entries(TABLES).map(([k, t]) => `${k}: ${Object.keys(t.fields).join(', ')}`).join('\n')}
+Values: status of donors and hunger spots is Requested, In-Progress, Approved or Rejected, and "Pending" covers all that wait for approval; status of opportunities is Requested, In-Progress, Delivered or Closed, and "Open" covers all but Closed; availability is Free, On a job or Not available; added_by is Agent or Admin; password is Set or Not set; dates are YYYY-MM-DD. Use contains for an area in an address.`,
 };
 
 const systemPrompt = (role) => `You read messages sent to a food rescue agent and copy what they say into JSON fields. You do not make decisions or answer the person.

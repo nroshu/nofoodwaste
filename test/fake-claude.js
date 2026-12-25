@@ -16,6 +16,8 @@ export async function fakeClaude({ now = Date.now } = {}) {
     const adding = asked && { asked: asked[1] };
     const r = readWithPatterns({ role, text, now: now(), clock, adding });
     const iso = (ms) => (ms ? clock.isoLocal(ms) : null);
+    if (r.query) r.query = { ...r.query, table: r.query.table || 'none', mention: r.query.mention || (!r.query.table || r.query.table === 'distances' || /\b(?:DN|HSP|OPP|TS)\d/.test(r.query.text) ? r.query.text : null) }; // like Claude: only when a record is named
+    if (r.query) { delete r.query.text; delete r.query.single; }
     const fields = { ...r, items: r.items.map((i) => ({ servings: null, ...i })), ready_by: iso(r.ready_by), safe_until: iso(r.safe_until) };
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn', stop_sequence: null, content: [{ type: 'text', text: JSON.stringify(fields) }], usage: { input_tokens: 1000, output_tokens: 200 } }));
