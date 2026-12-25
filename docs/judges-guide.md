@@ -4,6 +4,18 @@ Dec 25, 2026
 
 An agent moves surplus food from donors to people who need it, and asks a person whenever a judgement is needed. You can test a whole rescue yourself by playing all three roles.
 
+**Main features**
+
+- **Chat or voice:** every role can type or speak to the agent.
+- **Automatic matching:** the agent finds a suitable hunger spot and the nearest free vehicle that can deliver in time.
+- **Live location:** the donor and the NGO admin can follow the vehicle.
+- **Food safety and proof:** drivers confirm amounts, answer a food check and send photos.
+- **A person decides:** unsafe, unclear or very different food waits for the NGO admin.
+- **Records by chat:** the NGO admin can add and look up records.
+- **Token usage:** each rescue shows the tokens used by each role.
+- **Logs and problem reports:** the NGO admin sees errors and answers reported problems.
+- **Separate sign-ins:** donors and drivers see only their own requests and jobs.
+
 ## Before you start
 
 - Open these pages in three tabs of one browser. You can be signed in to all three at once: [Donor](https://nofoodwaste.nfwcomp.workers.dev/donor), [Driver](https://nofoodwaste.nfwcomp.workers.dev/driver) and [NGO admin](https://nofoodwaste.nfwcomp.workers.dev/admin).

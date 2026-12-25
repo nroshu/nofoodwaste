@@ -6,6 +6,18 @@ Dec 25, 2026
 
 The app moves surplus food from donors to people who need it. An agent arranges each rescue, and the NGO admin decides whenever a judgement is needed.
 
+**Main features**
+
+- **Chat or voice:** donors, drivers and the NGO admin can type or speak to the agent in English, or use buttons and forms.
+- **Automatic matching:** the agent finds a suitable hunger spot and the nearest free vehicle that can deliver in time.
+- **Live location:** drivers can share where they are, so the donor and the NGO admin can follow the pickup and drop.
+- **Food safety and proof:** drivers confirm the amounts, answer a food check and send photos.
+- **A person decides:** anything unsafe, unclear or very different from the estimate waits for the NGO admin.
+- **Records by chat:** the NGO admin can add and look up donors, hunger spots, drivers and opportunities.
+- **Token usage:** each rescue shows the tokens used by the donor, driver and NGO admin.
+- **Logs and problem reports:** the NGO admin sees errors, and answers problems that donors and drivers report.
+- **Separate sign-ins:** donors and drivers see only their own requests and jobs.
+
 The app is at [nofoodwaste.nfwcomp.workers.dev](https://nofoodwaste.nfwcomp.workers.dev). It has one page for each kind of user, and every page has a chat with the agent.
 
 | Page | Who uses it | What they do there |
